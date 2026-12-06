@@ -222,7 +222,7 @@ for (const [cssWidth, cssHeight, dpr] of [[300, 150, 1], [600, 300, .5]]) {
   assert.match(hudSource, /domWrites: 0/);
   assert.doesNotMatch(hudSource, /requestIdleCallback/);
   assert.doesNotMatch(hudSource, /textContent\s*=/);
-  assert.match(raceCss, /nfs-race-stage\.nfs-canvas-hud/);
+  assert.doesNotMatch(raceCss, /\.nfs-hud\b|\.nfs-canvas-hud\b/);
   assert.match(raceCss, /contain: layout paint style/);
   assert.doesNotMatch(raceCss, /animation: nfs-heat-pulse/);
   assert.doesNotMatch(raceCss, /transition: width 100ms/);
@@ -700,7 +700,7 @@ for (const localCarId of ["target", null]) {
 {
   const { RaceInstruments, raceHudLayout } = await import('../scripts/rendering/race-instruments.js');
   const intersects = (a,b) => a.x < b.x+b.width && a.x+a.width > b.x && a.y < b.y+b.height && a.y+a.height > b.y;
-  for (const [width,height] of [[1040,646],[760,526],[480,526],[360,526],[360,300],[1040,300]]) {
+  for (const [width,height] of [[1040,646],[760,526],[600,526],[540,526],[480,526],[360,526],[360,300],[1040,300]]) {
     const layout = raceHudLayout(width,height);
     for (const region of [layout.dial,layout.map,layout.timing,layout.standing,layout.status]) {
       assert.ok(region.x>=0 && region.y>=0 && region.x+region.width<=width && region.y+region.height<=height,
@@ -709,6 +709,14 @@ for (const localCarId of ["target", null]) {
     for (const [a,b] of [[layout.timing,layout.standing],[layout.dial,layout.map],[layout.dial,layout.status],
       [layout.map,layout.status],[layout.timing,layout.dial],[layout.standing,layout.dial]]) {
       assert.equal(intersects(a,b),false,`HUD regions overlap at ${width}x${height}`);
+    }
+    const countdown = RaceInstruments.finishCountdownRect(layout);
+    if (countdown) {
+      assert.ok(countdown.x>=0 && countdown.y>=0 && countdown.x+countdown.width<=width && countdown.y+countdown.height<=height,
+        `finish countdown escaped ${width}x${height}`);
+      for (const region of [layout.timing,layout.standing,layout.dial,layout.map,layout.status]) {
+        assert.equal(intersects(countdown,region),false,`finish countdown overlapped HUD at ${width}x${height}`);
+      }
     }
     assert.ok(layout.map.y+layout.map.height<=height-42,'minimap covers help control');
   }
@@ -736,10 +744,40 @@ for (const localCarId of ["target", null]) {
   assert.ok(texts.some(t=>t[0]==='НАЗАД')); assert.ok(texts.some(t=>t[0]==='НАБЛЮДЕНИЕ · ВРЕМЯ'));
   hud.resize(360,300,1); assert.equal(hud.layout.short,true);
   texts.length=0;
-  hud.draw(context,{...car,vx:50,boost:true,overheated:false},race,'');
+  hud.draw(context,{...car,vx:50,boost:true,overheated:false},{...race,finishCountdown:9.2,finished:false},'');
   assert.ok(texts.some(t=>t[0]==='КМ/Ч · ФОРСАЖ'),'short-window HUD hid active boost');
+  assert.ok(texts.some(t=>String(t[0]).includes('ФИНИШ ЧЕРЕЗ 10 С')),'narrow HUD dropped status fallback countdown');
   hud.resize(360,300,1); assert.equal(hud.staticBuilds,2);
   hud.destroy(); hud.destroy(); assert.equal(plate.width*plate.height,1);
+}
+
+// RaceRenderer renders post-finish countdown banner and missed-sector warning in HUD.
+{
+  const canvas = makeCanvas();
+  const drawnTexts = [];
+  const baseContext = makeContext();
+  baseContext.fillText = (...args) => drawnTexts.push(String(args[0] ?? ""));
+  canvas.getContext = () => baseContext;
+  canvas.getBoundingClientRect = () => ({ width: 1040, height: 646 });
+  const renderer = new RaceRenderer(canvas, track, { localCarId: "driver", enableLocalPrediction: false });
+  const { buildRaceCarMeta } = await import("../scripts/physics.js");
+  const { cloneDefaultBuild } = await import("../scripts/catalog.js");
+  const meta = buildRaceCarMeta({ id: "driver", name: "Driver", build: cloneDefaultBuild() });
+  const car = {
+    ...meta, x: track.start.x, y: track.start.y, angle: 0, vx: 100, vy: 0,
+    place: 1, lap: 0, progress: 0, health: meta.maxHealth, charge: meta.maxCharge, heat: 0,
+    pitState: "track", missedSector: true
+  };
+  const snapshot = {
+    cars: [car], tick: 10, simulationTime: 10, time: 10, countdown: 0,
+    started: true, finished: false, finishCountdown: 14.2, laps: 3, requiredPitStops: 0, finishOrder: []
+  };
+  renderer.setSimulationFrame(snapshot, snapshot, 0);
+  renderer.render(performance.now() + 200);
+  assert.ok(drawnTexts.some((text) => text === "ФИНИШ ЧЕРЕЗ 15 С"), "post-finish countdown text missing from HUD");
+  assert.ok(drawnTexts.some((text) => text === "Сектор не засчитан — пройдите круг полностью"),
+    "missed sector warning text missing from HUD");
+  renderer.destroy();
 }
 
 console.log("renderer-tests: ok");

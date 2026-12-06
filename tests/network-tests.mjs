@@ -322,19 +322,22 @@ const message = (payload) => ({
     countdown: 3.3,
     started: false,
     finished: false,
+    finishCountdown: 19.5,
     laps: 1,
     requiredPitStops: 1,
     finishOrder: [],
     cars: [
-      { id: "car-host", x: 1.23456, y: 2.34567, health: 100, charge: 100, place: 1, driftAmount: 0.4567, pitInServiceZone: true, name: "must-not-repeat" },
+      { id: "car-host", x: 1.23456, y: 2.34567, health: 100, charge: 100, place: 1, driftAmount: 0.4567, pitInServiceZone: true, missedSector: true, name: "must-not-repeat" },
       { id: "car-player", x: 3.45678, y: 4.56789, health: 100, charge: 100, place: 2, surfaceType: "paving", name: "must-not-repeat" }
     ]
   });
   const sentFrame = emitted.findLast((entry) => entry.type === "race-frame");
   assert.ok(sentFrame, "host did not emit compact race-frame");
   assert.ok(Array.isArray(sentFrame.frame.v));
+  assert.equal(sentFrame.frame.fc, 19.5, "finishCountdown was dropped from compact frame");
   assert.equal(sentFrame.frame.v[0][1], 1.23);
   assert.equal(sentFrame.frame.v[0].length, 39);
+  assert.ok((sentFrame.frame.v[0][9] & 512) === 512, "missedSector flag bit was not encoded");
   assert.equal(sentFrame.frame.v[0][27], 0.457);
   assert.equal(sentFrame.frame.v[0][28], 1);
   assert.equal(sentFrame.frame.v[1][34], 4, "paving was lost from compact frames");
@@ -418,6 +421,25 @@ const message = (payload) => ({
   socketHandler(message({ ...pit, senderId: "player" }));
   assert.equal(pitCompletions, 1, "pit request rate limit did not reject an immediate duplicate");
 
+  let pitActivities = 0;
+  network.on("pitActivity", () => { pitActivities += 1; });
+  const activity = {
+    type: "pit-activity",
+    lobbyId: network.lobby.id,
+    raceId: network.activeRace.raceId,
+    userId: "player",
+    carId: "car-player"
+  };
+  socketHandler(message({ ...activity, senderId: "attacker" }));
+  socketHandler(message({ ...activity, senderId: "player", carId: "car-host" }));
+  socketHandler(message({ ...activity, senderId: "player", raceId: "old-race" }));
+  socketHandler(message({ ...activity, senderId: "player", unexpected: { nested: true } }));
+  assert.equal(pitActivities, 0);
+  socketHandler(message({ ...activity, senderId: "player" }));
+  assert.equal(pitActivities, 1);
+  socketHandler(message({ ...activity, senderId: "player" }));
+  assert.equal(pitActivities, 1, "pit activity rate limit did not reject an immediate duplicate");
+
   const hostLobbyPhase = network.lobby.phase;
   const hostRacePhase = network.activeRace.phase;
   const hostPreviousResults = { sentinel: "host" };
@@ -428,6 +450,23 @@ const message = (payload) => ({
   assert.equal(network.activeRace.phase, hostRacePhase, "host advanced the race with partial results");
   assert.equal(network.lastResults, hostPreviousResults, "host replaced previous results with a partial set");
   assert.equal(emitted.filter((entry) => entry.type === "race-results").length, sentResultsBefore, "host emitted partial results");
+
+  const previousUser = game.user;
+  game.user = users.get("player");
+  const receiver = new RaceNetwork();
+  receiver.initialize();
+  socketHandler(message({ type: "lobby-state", senderId: "host", lobby: network.lobby }));
+  socketHandler(message({
+    type: "race-init", senderId: "host", lobbyId: network.lobby.id, raceId: network.activeRace.raceId, hostId: "host",
+    hostInstanceId: network.lobby.hostInstanceId,
+    config: network.lobby.config, entries: network.activeRace.entries, carMeta: network.activeRace.carMeta,
+    controlAssignments: network.activeRace.controlAssignments
+  }));
+  socketHandler(structuredClone(sentFrame));
+  assert.equal(receiver.lastSnapshot?.finishCountdown, 19.5, "receiver dropped finishCountdown");
+  assert.equal(receiver.lastSnapshot?.cars?.[0]?.missedSector, true, "receiver dropped missedSector flag");
+  receiver.destroy();
+  game.user = previousUser;
 }
 
 // Competing GM recovery claims for one lobby converge by host epoch, claim time

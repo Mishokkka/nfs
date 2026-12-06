@@ -1,17 +1,21 @@
 // @ts-check
 
+import { normalizePitWord } from "../physics.js";
+
 const PIT_CONFIRMATION_TIMEOUT_MS = 2500;
 
 export class PitUi {
-  constructor({ onComplete, onRestoreFocus }) {
+  constructor({ onComplete, onRestoreFocus, onActivity = null }) {
     this.onComplete = onComplete;
     this.onRestoreFocus = onRestoreFocus;
+    this.onActivity = onActivity;
     this.elements = null;
     this.attemptSeen = null;
     this.typingErrors = 0;
     this.abortController = null;
     this.errorTimer = null;
     this.confirmationTimer = null;
+    this.lastActivityAt = -Infinity;
   }
 
   mount(root) {
@@ -38,6 +42,7 @@ export class PitUi {
     this.elements = null;
     this.attemptSeen = null;
     this.typingErrors = 0;
+    this.lastActivityAt = -Infinity;
   }
 
   update(car) {
@@ -52,6 +57,7 @@ export class PitUi {
       this.errorTimer = null;
       this.attemptSeen = null;
       this.typingErrors = 0;
+      this.lastActivityAt = -Infinity;
       pit.overlay.classList.remove("is-error", "is-complete");
       pit.overlay.setAttribute("aria-busy", "false");
       if (pit.input) {
@@ -69,6 +75,7 @@ export class PitUi {
       this.errorTimer = null;
       this.attemptSeen = car.pitAttemptId;
       this.typingErrors = 0;
+      this.lastActivityAt = -Infinity;
       if (pit.word) pit.word.textContent = car.pitWord;
       if (pit.input) {
         pit.input.value = "";
@@ -96,9 +103,14 @@ export class PitUi {
   #onInput = (event) => {
     const input = event.currentTarget;
     if (!(input instanceof HTMLInputElement)) return;
+    const now = performance.now();
+    if (this.onActivity && now - this.lastActivityAt >= 2000) {
+      this.lastActivityAt = now;
+      this.onActivity();
+    }
     const word = this.elements?.word?.textContent ?? "";
-    const value = input.value.normalize("NFC");
-    const target = word.normalize("NFC");
+    const value = normalizePitWord(input.value);
+    const target = normalizePitWord(word);
     if (!target.startsWith(value)) {
       this.typingErrors += 1;
       input.value = "";

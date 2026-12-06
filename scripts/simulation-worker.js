@@ -9,8 +9,6 @@ let lastWallTime = 0;
 let nextPumpAt = 0;
 let finishedPublished = false;
 let lastPublishedTick = -Infinity;
-let checkpoints = false;
-let lastCheckpointTick = -Infinity;
 let snapshotFlowControl = false;
 let snapshotSequence = 0;
 let awaitingSnapshotId = null;
@@ -30,10 +28,6 @@ function publishSnapshot({ force = false, flush = false } = {}) {
   if (!simulation) return;
   const tick = Number(simulation.tick) || 0;
   if (!force && !flush && !simulation.finished && tick - lastPublishedTick < snapshotEveryTicks) return;
-  if (checkpoints && !simulation.finished && (force || tick - lastCheckpointTick >= PHYSICS_HZ / 2)) {
-    lastCheckpointTick = tick;
-    self.postMessage({ type: "checkpoint", raceId, checkpoint: JSON.stringify(simulation.exportCheckpoint()) });
-  }
   lastPublishedTick = tick;
   if (simulation.finished && !finishedPublished) {
     finishedPublished = true;
@@ -111,8 +105,6 @@ function stopClock() {
   nextPumpAt = 0;
   finishedPublished = false;
   lastPublishedTick = -Infinity;
-  lastCheckpointTick = -Infinity;
-  checkpoints = false;
   snapshotFlowControl = false;
   snapshotSequence = 0;
   awaitingSnapshotId = null;
@@ -135,8 +127,6 @@ self.addEventListener("message", (event) => {
           botDifficulty: message.config?.botDifficulty,
           requiredPitStops: message.config?.requiredPitStops
         });
-        if (message.checkpoint) simulation.restoreCheckpoint(message.checkpoint, { resetInputs: true });
-        checkpoints = message.checkpoints === true;
         snapshotFlowControl = message.snapshotFlowControl === true;
         compactSnapshots = message.compactSnapshots === true;
         if (compactSnapshots) self.postMessage({ type: "metadata", raceId, cars: simulation.carMetadata() });
@@ -163,6 +153,9 @@ self.addEventListener("message", (event) => {
       case "pit-complete":
         simulation?.completePitStop(message.carId, message.word, message.attemptId);
         publishSnapshot({ force: true });
+        break;
+      case "pit-activity":
+        simulation?.notePitActivity(message.carId);
         break;
       case "hand-to-bot":
         simulation?.handToBot(message.carId, message.skill);

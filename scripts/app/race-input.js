@@ -5,7 +5,7 @@ import { neutralInput } from "../physics.js";
 
 const HANDLED_KEYS = new Set([
   "KeyW", "KeyA", "KeyS", "KeyD", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
-  "Space", "ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight",
+  "Space", "ShiftLeft", "ShiftRight", "KeyE",
   "KeyC", "KeyM", "Digit1", "Digit2"
 ]);
 
@@ -88,12 +88,12 @@ export class RaceInput {
     const right = this.keys.has("KeyD") || this.keys.has("ArrowRight");
     return {
       throttle: forward ? 1 : 0,
-      steer: left ? -1 : right ? 1 : 0,
+      steer: (right ? 1 : 0) - (left ? 1 : 0),
       brake: false,
       reverse: backward,
-      boost: this.keys.has("Space"),
-      ram: this.keys.has("ShiftLeft") || this.keys.has("ShiftRight"),
-      drift: this.keys.has("ControlLeft") || this.keys.has("ControlRight")
+      boost: this.keys.has("ShiftLeft") || this.keys.has("ShiftRight"),
+      ram: this.keys.has("KeyE"),
+      drift: this.keys.has("Space")
     };
   }
 

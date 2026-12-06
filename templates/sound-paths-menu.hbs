@@ -1,0 +1,22 @@
+<div class="nfs-sound-paths">
+  <p class="nfs-sound-paths__intro">Укажите собственные аудиофайлы модуля или оставьте стандартные пути.</p>
+  <div class="nfs-sound-paths__list">
+    {{#each settings}}
+    <label class="nfs-sound-paths__row">
+      <div class="nfs-sound-paths__meta">
+        <strong>{{name}}</strong>
+        <small>{{hint}}</small>
+      </div>
+      <file-picker name="{{key}}" type="audio" value="{{value}}"></file-picker>
+    </label>
+    {{/each}}
+  </div>
+  <footer class="nfs-sound-paths__footer">
+    <button type="button" data-action="reset-defaults" class="nfs-btn nfs-btn--ghost">
+      <i aria-hidden="true" class="fas fa-rotate-left"></i> Сбросить по умолчанию
+    </button>
+    <button type="submit" class="nfs-btn nfs-btn--accent">
+      <i aria-hidden="true" class="fas fa-floppy-disk"></i> Сохранить
+    </button>
+  </footer>
+</div>

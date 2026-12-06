@@ -29,14 +29,12 @@ assert.equal(typeof handler, "function");
 handler({ data: {
   type: "init",
   raceId: "worker-race",
-  checkpoints: true,
   track: generateTrack(0, 2),
   entries: [{ id: "car", userId: "user", name: "Car", build: cloneDefaultBuild(), color: "#fff", isBot: false }],
   config: { laps: 1, collisionMode: "recovery", botDifficulty: 2, requiredPitStops: 1 }
 } });
 assert.ok(posted.some((message) => message.type === "ready" && message.raceId === "worker-race"));
 assert.ok(posted.some((message) => message.type === "snapshot"));
-assert.ok(posted.some((message) => message.type === "checkpoint"));
 assert.ok(posted.every((message) => message.generatedAt == null || Number.isFinite(message.generatedAt)),
   "worker published a non-finite generatedAt timestamp");
 assert.equal(typeof pump, "function");
@@ -59,23 +57,11 @@ for (let index = 1; index < snapshotTimes.length; index += 1) {
   assert.ok(interval > 0 && interval <= 3 / 60 + 1e-9, `worker publication skipped too many ticks: ${interval}`);
 }
 
-// Worker import resumes at the saved tick, not at the start grid. Human input
-// counters reopen, and saving continues off the main thread after recovery.
-const savedCheckpoint = JSON.parse(posted.findLast(message => message.type === "checkpoint").checkpoint);
-savedCheckpoint.tick = 1200; savedCheckpoint.simulationTime = 20;
-savedCheckpoint.countdown = 0; savedCheckpoint.started = true;
-handler({ data: { type: "init", raceId: "worker-restored", track: generateTrack(0, 2),
-  entries: [{ id: "car", userId: "user", name: "Car", build: cloneDefaultBuild(), color: "#fff", isBot: false }],
-  config: { laps: 1, collisionMode: "recovery", botDifficulty: 2, requiredPitStops: 1 },
-  checkpoint: savedCheckpoint, checkpoints: true } });
-assert.equal(posted.findLast(message => message.raceId === "worker-restored" && message.type === "snapshot").snapshot.tick, 1200);
-assert.ok(posted.some(message => message.raceId === "worker-restored" && message.type === "checkpoint"));
-
 // Main-thread stalls cannot enqueue a stream of increasingly obsolete frames.
 // A single ACK releases a fresh snapshot, while state events stay independent.
 for(const stallMs of [250,500,1000]) {
   const raceId='worker-pressure-'+stallMs;
-  handler({data:{type:'init',raceId,snapshotFlowControl:true,compactSnapshots:true,checkpoints:true,
+  handler({data:{type:'init',raceId,snapshotFlowControl:true,compactSnapshots:true,
     track:generateTrack('worker-pressure',2),entries:[{id:'car',userId:'user',build:cloneDefaultBuild()}],
     config:{laps:1,requiredPitStops:0}}});
   const initial=posted.findLast(message=>message.raceId===raceId&&message.type==='snapshot');
@@ -125,7 +111,7 @@ assert.equal(pump, null, "worker interval continued after the final snapshot");
 handler({ data: { type: "stop" } });
 
 // The real runtime ACKs only after audio, rendering and network consumption.
-// State/checkpoint events bypass this credit without accidentally granting more.
+// State events bypass this credit without accidentally granting more.
 {
   globalThis.window={setTimeout:()=>1,clearTimeout:()=>{},setInterval:()=>1,clearInterval:()=>{}};
   globalThis.game={user:{id:'user'},settings:{get:()=>undefined}};
@@ -139,7 +125,7 @@ handler({ data: { type: "stop" } });
     terminate(){}
   };
   const {RaceRuntime}=await load('scripts/app/race-runtime.js');
-  const network={isHost:true,sendSnapshot:()=>order.push('network'),saveRecoveryCheckpoint:()=>order.push('checkpoint')};
+  const network={isHost:true,sendSnapshot:()=>order.push('network')};
   const runtime=new RaceRuntime({network,isRaceActive:()=>true,onFinished:()=>{}});
   runtime.start({config:{seed:1,trackComplexity:1},entries:[{id:'car',userId:'user',build:cloneDefaultBuild()}],host:true,raceId:'runtime-pressure'});
   const worker=runtime.simulationWorker;
@@ -154,8 +140,6 @@ handler({ data: { type: "stop" } });
   order.length=0;
   receive({data:{type:'state',raceId:'runtime-pressure',snapshot:{tick:3,cars:[]}}});
   assert.deepEqual(order,['audio','renderer','network']);
-  receive({data:{type:'checkpoint',raceId:'runtime-pressure',checkpoint:'{}'}});
-  assert.equal(order.at(-1),'checkpoint');
   const metadata={id:'car',name:'Static name',prediction:{maxSpeed:500},appearance:{frame:'arrow'}};
   receive({data:{type:'metadata',raceId:'runtime-pressure',cars:[metadata]}});
   receive({data:{type:'snapshot',raceId:'runtime-pressure',snapshotId:2,compact:true,

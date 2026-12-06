@@ -1,0 +1,28 @@
+language: "ru-RU"
+reviews:
+  profile: "chill"
+  high_level_summary: true
+  poem: false
+  collapse_walkthrough: true
+  auto_review:
+    enabled: true
+  path_filters:
+    - "!sounds/**"
+    - "!dist/**"
+    - "!CHANGELOG.md"
+  path_instructions:
+    - path: "**/*"
+      instructions: |
+        Это казуальный модуль для домашней группы в Foundry VTT v13 (локальный хостинг ГМом через Radmin VPN).
+        НЕ предлагайте возвращать F5-восстановление сессии ГМа (world leases / checkpoints / sessionStorage recovery),
+        двухканальную публикацию манифеста (module-source.json / publish-manifest.mjs),
+        обходные костыли для Safari (.ogg), миграцию на TypeScript или полный перевод в i18n-ключи.
+        Фокусируйтесь строго на реальных геймплейных и рантайм-багах, утечках памяти и слушателей,
+        состояниях гонки (race conditions) и корректности API Foundry VTT v13 (ApplicationV2, DialogV2, settings).
+    - path: "scripts/**"
+      instructions: |
+        Обращайте внимание на состояния гонки, необработанные промисы, утечки слушателей/таймеров,
+        краевые случаи физики и сетевого кода, а также корректность использования Foundry VTT v13 API.
+    - path: "tests/**"
+      instructions: |
+        Проверяйте, что тесты проверяют реальное поведение и не зависят от нестабильных таймеров реального времени.

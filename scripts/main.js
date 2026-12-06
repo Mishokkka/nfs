@@ -1,7 +1,8 @@
 import { MODULE_ID, VERSION } from "./constants.js";
 import { RaceNetwork } from "./network.js";
 import { BigRacesApp } from "./app.js";
-import { DEFAULT_SOUND_PATHS } from "./app/sound-manager.js";
+import { SOUND_PATH_SETTINGS } from "./app/sound-manager.js";
+import { SoundPathsMenu } from "./app/sound-paths-menu.js";
 
 let network = null;
 let app = null;
@@ -18,8 +19,12 @@ function ensureModuleInitialized() {
 async function openBigRaces() {
   try {
     const currentApp = ensureModuleInitialized();
-    await currentApp.render(true);
-    if (currentApp.rendered && !currentApp.closing && !currentApp.runtime.practice) await network.restoreSavedRace();
+    if (currentApp.rendered && !currentApp.closing) {
+      await currentApp.maximize?.();
+      currentApp.bringToFront?.();
+      return currentApp;
+    }
+    await currentApp.render({ force: true });
     return currentApp;
   } catch (error) {
     console.error("FBL Need for Speed | не удалось открыть окно Больших Гонок", error);
@@ -46,7 +51,7 @@ function registerSoundSettings() {
     range: { min: 0, max: 1, step: 0.05 }, onChange: notifyAudioChange
   });
   const registerPath = (key, name, hint, defaultValue) => game.settings.register(MODULE_ID, key, {
-    name, hint, scope: "client", config: true, type: String, default: defaultValue,
+    name, hint, scope: "client", config: false, type: String, default: defaultValue,
     filePicker: "audio", onChange: notifyAudioChange
   });
 
@@ -61,23 +66,18 @@ function registerSoundSettings() {
   registerVolume("soundEffectsVolume", "Большие Гонки: громкость эффектов", "Столкновения, форсаж, сигналы, круги и финиш.", 0.8);
   registerVolume("soundUiVolume", "Большие Гонки: громкость интерфейса", "Нажатия кнопок внутри окна модуля.", 0.55);
 
-  const paths = [
-    ["soundEnginePath", "Звук: двигатель", "Зацикленный звук двигателя болида.", DEFAULT_SOUND_PATHS.engine],
-    ["soundWindPath", "Звук: ветер", "Зацикленный шум воздуха на скорости.", DEFAULT_SOUND_PATHS.wind],
-    ["soundSkidPath", "Звук: занос", "Зацикленный звук скольжения и потери сцепления.", DEFAULT_SOUND_PATHS.skid],
-    ["soundAmbiencePath", "Звук: атмосфера трассы", "Зацикленное окружение трибун и гоночной арены.", DEFAULT_SOUND_PATHS.ambience],
-    ["soundPitAmbiencePath", "Звук: атмосфера пит-лейна", "Зацикленная работа механизмов и пит-бригады.", DEFAULT_SOUND_PATHS.pitAmbience],
-    ["soundBoostPath", "Звук: форсаж", "Однократный звук включения форсажа.", DEFAULT_SOUND_PATHS.boost],
-    ["soundCollisionPath", "Звук: столкновение", "Однократный удар о стену или другой болид.", DEFAULT_SOUND_PATHS.collision],
-    ["soundPitEntryPath", "Звук: въезд в пит-лейн", "Сигнал активации ограничения 60 км/ч.", DEFAULT_SOUND_PATHS.pitEntry],
-    ["soundPitServicePath", "Звук: начало обслуживания", "Сигнал после полной остановки в голубой зоне.", DEFAULT_SOUND_PATHS.pitService],
-    ["soundCountdownPath", "Звук: обратный отсчёт", "Короткий предстартовый сигнал.", DEFAULT_SOUND_PATHS.countdown],
-    ["soundStartPath", "Звук: старт", "Сигнал начала гонки.", DEFAULT_SOUND_PATHS.start],
-    ["soundLapPath", "Звук: новый круг", "Сигнал пересечения линии круга.", DEFAULT_SOUND_PATHS.lap],
-    ["soundFinishPath", "Звук: финиш", "Сигнал завершения гонки.", DEFAULT_SOUND_PATHS.finish],
-    ["soundUiPath", "Звук: интерфейс", "Короткий звук нажатия кнопки.", DEFAULT_SOUND_PATHS.ui]
-  ];
-  for (const setting of paths) registerPath(...setting);
+  for (const setting of SOUND_PATH_SETTINGS) {
+    registerPath(setting.key, `Звук: ${setting.name}`, setting.hint, setting.defaultPath);
+  }
+
+  game.settings.registerMenu?.(MODULE_ID, "soundPaths", {
+    name: "Большие Гонки: звуковые файлы",
+    label: "Настроить звуки",
+    hint: "Открывает окно выбора кастомных аудиофайлов двигателя, окружения и сигналов.",
+    icon: "fas fa-volume-high",
+    type: SoundPathsMenu,
+    restricted: false
+  });
 }
 
 Hooks.once("init", () => {
@@ -90,10 +90,6 @@ Hooks.once("init", () => {
     config: false,
     type: Object,
     default: {}
-  });
-
-  game.settings.register(MODULE_ID, "raceSession", {
-    name: "Активная сессия гонки", scope: "world", config: false, type: Object, default: {}
   });
 
   game.settings.register(MODULE_ID, "cameraMode", {
@@ -126,7 +122,7 @@ Hooks.once("ready", async () => {
   exposeApi();
   try {
     ensureModuleInitialized();
-    if (!await network.restoreSavedRace()) network.requestState();
+    network.requestState();
     console.info(`FBL Need for Speed | Большие Гонки ${VERSION} готовы`);
   } catch (error) {
     // Keep the scene-control button alive even when initialization encountered a

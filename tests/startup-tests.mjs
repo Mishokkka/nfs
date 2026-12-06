@@ -14,6 +14,8 @@ class MockApplicationV2 {
     this.rendered = false;
     this.element = null;
     this.renderCalls = [];
+    this.maximizeCalls = 0;
+    this.frontCalls = 0;
   }
 
   async render(options = {}) {
@@ -22,6 +24,9 @@ class MockApplicationV2 {
     this.rendered = true;
     return this;
   }
+
+  async maximize() { this.maximizeCalls += 1; }
+  bringToFront() { this.frontCalls += 1; }
 
   async _onRender() {}
   async close() { return this; }
@@ -44,11 +49,17 @@ globalThis.foundry = {
 };
 
 const settings = new Map();
+const registeredSettings = new Map();
+const registeredMenus = new Map();
 globalThis.game = {
   user: { id: "user-1", name: "Гонщик", isGM: true },
   users: new Map(),
   settings: {
-    register(moduleId, key, options) { settings.set(`${moduleId}.${key}`, structuredClone(options.default)); },
+    register(moduleId, key, options) {
+      registeredSettings.set(`${moduleId}.${key}`, options);
+      settings.set(`${moduleId}.${key}`, structuredClone(options.default));
+    },
+    registerMenu(moduleId, key, options) { registeredMenus.set(`${moduleId}.${key}`, options); },
     get(moduleId, key) { return settings.get(`${moduleId}.${key}`); },
     async set(moduleId, key, value) { settings.set(`${moduleId}.${key}`, structuredClone(value)); }
   },
@@ -84,6 +95,14 @@ await new Promise((resolve) => setImmediate(resolve));
 
 assert.ok(game.fblNeedForSpeed?.app, "application must be initialized");
 assert.equal(game.fblNeedForSpeed.app.rendered, true, "scene-control button must render the app");
-assert.equal(game.fblNeedForSpeed.app.renderCalls.at(-1), true, "ApplicationV2 must receive an explicit force render");
+assert.deepEqual(game.fblNeedForSpeed.app.renderCalls.at(-1), { force: true }, "ApplicationV2 must receive an explicit { force: true } render");
+assert.ok(registeredMenus.has("fbl-need-for-speed.soundPaths"), "sound paths menu must be registered");
+assert.equal(registeredSettings.get("fbl-need-for-speed.soundEnginePath")?.config, false, "audio paths should stay out of main settings list");
+
+const rendersBeforeReopen = game.fblNeedForSpeed.app.renderCalls.length;
+await game.fblNeedForSpeed.open();
+assert.equal(game.fblNeedForSpeed.app.renderCalls.length, rendersBeforeReopen, "reopening a rendered app must not remount mid-race DOM");
+assert.equal(game.fblNeedForSpeed.app.maximizeCalls, 1);
+assert.equal(game.fblNeedForSpeed.app.frontCalls, 1);
 
 console.log("startup-tests: ok");

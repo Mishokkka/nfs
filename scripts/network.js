@@ -7,12 +7,8 @@ import {
   MAX_RACE_ENTRIES,
   TRACK_ENVIRONMENT_THEMES
 } from "./constants.js";
-import { RaceRecoveryStore } from "./race-recovery.js";
-import { RecoveryLeaseGuard, RECOVERY_LEASE_MS, RECOVERY_LEASE_RENEW_MS } from "./netcode/recovery-lease.js";
-import { RecoveryProbe } from "./netcode/recovery-probe.js";
-import { generateTrack } from "./track.js";
 import { normalizeBuild } from "./catalog.js";
-import { buildRaceCarMeta, sanitizeInput, RaceSimulation } from "./physics.js";
+import { buildRaceCarMeta, sanitizeInput } from "./physics.js";
 
 const clone = (value) => foundry.utils.deepClone(value);
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
@@ -41,6 +37,7 @@ const MESSAGE_SIZE_LIMITS = Object.freeze({
   "claim-control": 8_192,
   "leave-race": 8_192,
   "pit-complete": 8_192,
+  "pit-activity": 8_192,
   "join-request": 64_000,
   "leave-request": 8_192,
   "build-update": 64_000,
@@ -70,6 +67,9 @@ const SMALL_MESSAGE_SCHEMAS = Object.freeze({
   },
   "pit-complete": {
     required: ["lobbyId", "raceId", "userId", "carId", "word", "attemptId"]
+  },
+  "pit-activity": {
+    required: ["lobbyId", "raceId", "userId", "carId"]
   }
 });
 
@@ -94,9 +94,9 @@ const RACE_INPUT_FIELDS = new Set([
 const RACE_FRAME_MESSAGE_FIELDS = new Set([
   ...MESSAGE_META_FIELDS, "lobbyId", "raceId", "sequence", "simulationTick", "frame"
 ]);
-const COMPACT_RACE_FRAME_FIELDS = new Set(["t", "s", "r", "c", "a", "f", "l", "p", "o", "v"]);
+const COMPACT_RACE_FRAME_FIELDS = new Set(["t", "s", "r", "c", "a", "f", "l", "p", "o", "v", "fc"]);
 const LEGACY_RACE_FRAME_FIELDS = new Set([
-  "tick", "simulationTime", "time", "countdown", "started", "finished",
+  "tick", "simulationTime", "time", "countdown", "started", "finished", "finishCountdown",
   "laps", "requiredPitStops", "finishOrder", "cars"
 ]);
 const LEGACY_RACE_CAR_FIELDS = new Set([
@@ -107,7 +107,8 @@ const LEGACY_RACE_CAR_FIELDS = new Set([
   "abandoned", "ram", "boost", "pitState", "pitProgress", "pitStopsCompleted",
   "pitWord", "pitAttemptId", "inputSequence", "surfaceSeverity", "wallContactTimer",
   "driftAmount", "pitInServiceZone", "angularVelocity", "steeringPosition", "lastSteer",
-  "driftDirection", "slipAngle", "surfaceType", "surfaceSide", "criticalGrace", "startBoostTimer", "burstTimer"
+  "driftDirection", "slipAngle", "surfaceType", "surfaceSide", "criticalGrace",
+  "startBoostTimer", "burstTimer", "missedSector"
 ]);
 
 function hasOnlyKeys(value, allowed) {
@@ -149,6 +150,7 @@ function compactRaceRowFitsSchema(row) {
 function compactRaceFrameFitsSchema(frame) {
   if (!hasOnlyKeys(frame, COMPACT_RACE_FRAME_FIELDS)) return false;
   for (const key of ["t", "s", "r", "c", "l", "p"]) if (!Number.isFinite(frame[key])) return false;
+  if (frame.fc != null && (!Number.isFinite(frame.fc) || frame.fc < 0 || frame.fc > 600)) return false;
   if (!([0, 1, false, true].includes(frame.a)) || !([0, 1, false, true].includes(frame.f))) return false;
   if (!boundedStringArray(frame.o)) return false;
   return Array.isArray(frame.v) && frame.v.length > 0 && frame.v.length <= MAX_RACE_ENTRIES
@@ -181,6 +183,9 @@ function legacyRaceFrameFitsSchema(frame) {
   if (!hasOnlyKeys(frame, LEGACY_RACE_FRAME_FIELDS)) return false;
   for (const key of ["tick", "simulationTime", "time", "countdown", "laps", "requiredPitStops"]) {
     if (!Number.isFinite(frame[key])) return false;
+  }
+  if (frame.finishCountdown != null && (!Number.isFinite(frame.finishCountdown) || frame.finishCountdown < 0 || frame.finishCountdown > 600)) {
+    return false;
   }
   if (typeof frame.started !== "boolean" || typeof frame.finished !== "boolean") return false;
   if (!boundedStringArray(frame.finishOrder)) return false;
@@ -439,7 +444,8 @@ function normalizeRaceFrame(raw, race) {
       surfaceSide: rounded(source.surfaceSide, 3, 0, -1, 1),
       criticalGrace: Boolean(source.criticalGrace),
       startBoostTimer: rounded(source.startBoostTimer, 4, 0, 0, 10),
-      burstTimer: rounded(source.burstTimer, 4, 0, 0, 10)
+      burstTimer: rounded(source.burstTimer, 4, 0, 0, 10),
+      missedSector: Boolean(source.missedSector)
     });
   }
   if (!cars.length || cars.length !== known.size) return null;
@@ -450,6 +456,7 @@ function normalizeRaceFrame(raw, race) {
     countdown: rounded(raw.countdown, 3, 0, 0, 60),
     started: Boolean(raw.started),
     finished: Boolean(raw.finished),
+    finishCountdown: raw.finishCountdown == null ? null : rounded(raw.finishCountdown, 2, 0, 0, 600),
     laps: Math.max(1, Math.floor(finite(raw.laps, race.config?.laps ?? 1, 1, 100))),
     requiredPitStops: Math.max(0, Math.floor(finite(raw.requiredPitStops, race.config?.requiredPitStops ?? 0, 0, 20))),
     finishOrder: (Array.isArray(raw.finishOrder) ? raw.finishOrder.slice(0, MAX_RACE_ENTRIES * 2) : []).map(String).filter((id, index, list) => known.has(id) && list.indexOf(id) === index).slice(0, MAX_RACE_ENTRIES),
@@ -465,7 +472,7 @@ const PIT_CODE_TO_STATE = Object.freeze(["track", "entering", "service", "exit"]
  */
 function encodeNormalizedFrame(frame) {
   if (!frame) return null;
-  return {
+  const encoded = {
     t: frame.tick,
     s: frame.simulationTime,
     r: frame.time,
@@ -486,6 +493,7 @@ function encodeNormalizedFrame(frame) {
       if (car.abandoned) flags |= 64;
       if (car.ram) flags |= 128;
       if (car.boost) flags |= 256;
+      if (car.missedSector) flags |= 512;
       return [
         car.id,
         car.x,
@@ -522,6 +530,8 @@ function encodeNormalizedFrame(frame) {
       ];
     })
   };
+  if (frame.finishCountdown != null) encoded.fc = frame.finishCountdown;
+  return encoded;
 }
 
 /** Decode compact or object-shaped frames through the same race normalization. */
@@ -535,6 +545,7 @@ function decodeRaceFrame(raw, race) {
     countdown: raw.c,
     started: Boolean(raw.a),
     finished: Boolean(raw.f),
+    finishCountdown: raw.fc ?? null,
     laps: raw.l,
     requiredPitStops: raw.p,
     finishOrder: raw.o,
@@ -560,6 +571,7 @@ function decodeRaceFrame(raw, race) {
         abandoned: Boolean(flags & 64),
         ram: Boolean(flags & 128),
         boost: Boolean(flags & 256),
+        missedSector: Boolean(flags & 512),
         lap: values[10],
         progress: values[11],
         raceDistance: values[12],
@@ -662,21 +674,6 @@ function normalizeResults(raw, race) {
 export class RaceNetwork {
   constructor() {
     this.instanceId = `${MESSAGE_SESSION}:n${++networkInstanceCounter}`;
-    this.recoveryStore = new RaceRecoveryStore();
-    this.recoveryCheckpoint = null;
-    this.recoveryProbe = null;
-    this.recoveryAttempt = null;
-    this.recoveryGeneration = 0;
-    this.sessionWrite = Promise.resolve();
-    this.sessionWriteGeneration = 0;
-    this.sessionWritePending = false;
-    this.recoveryLeaseGuard = new RecoveryLeaseGuard();
-    this.sessionRetry = null;
-    this.nextSessionRenewAt = 0;
-    this.lastLeaseProbeAt = -Infinity;
-    this.sessionReadyRaceId = null;
-    this.pendingRecoverySave = null;
-    this.recoveryWarningShown = false;
     this.lobby = null;
     this.activeRace = null;
     this.lastSnapshot = null;
@@ -721,6 +718,7 @@ export class RaceNetwork {
       snapshot: new Set(),
       leaveRace: new Set(),
       pitComplete: new Set(),
+      pitActivity: new Set(),
       stop: new Set(),
       results: new Set(),
       hostStatus: new Set()
@@ -729,7 +727,6 @@ export class RaceNetwork {
 
   initialize() {
     if (this.initialized) return;
-    this.nextSessionRenewAt = 0;
     try {
       this.socketHandler ??= (message) => this.#receive(message);
       game.socket.on(SOCKET, this.socketHandler);
@@ -746,12 +743,6 @@ export class RaceNetwork {
   }
 
   destroy() {
-    this.cancelRecovery();
-    this.sessionWriteGeneration += 1;
-    this.sessionWritePending = false;
-    if (this.sessionRetry != null) clearTimeout(this.sessionRetry);
-    this.sessionRetry = null;
-    this.recoveryLeaseGuard.reset();
     if (this.heartbeatTimer) window.clearInterval(this.heartbeatTimer);
     this.heartbeatTimer = null;
     if (this.socketHandler && typeof game.socket.off === "function") game.socket.off(SOCKET, this.socketHandler);
@@ -888,6 +879,17 @@ export class RaceNetwork {
     });
   }
 
+  reportPitActivity(carId) {
+    if (!this.activeRace?.raceId || !carId) return;
+    this.#send({
+      type: "pit-activity",
+      lobbyId: this.lobby?.id ?? null,
+      raceId: this.activeRace.raceId,
+      userId: game.user.id,
+      carId
+    });
+  }
+
   updateBuild(build) {
     if (!this.lobby || this.lobby.phase !== "lobby") return;
     this.#send({
@@ -912,7 +914,6 @@ export class RaceNetwork {
     const carMeta = normalizeCarMeta(null, safeEntries);
     const controlAssignments = buildControlAssignments(safeEntries);
     if (!controlAssignments) return null;
-    this.recoveryWarningShown = false;
     this.lobby.phase = "race";
     this.snapshotSequence = 0;
     this.lastReceivedSnapshotSequence = -1;
@@ -947,204 +948,7 @@ export class RaceNetwork {
       controlAssignments
     });
     this.#broadcastLobby();
-    this.#writeSession();
     return raceId;
-  }
-
-  saveRecoveryCheckpoint(checkpoint) {
-    if (!this.isHost || this.activeRace?.phase !== "race") return false;
-    if (!game.user.isGM) {
-      this.#warnRecoveryUnavailable("После перезагрузки ведущего-игрока заезд придётся начать заново. Для восстановления после F5 ведущим должен быть ГМ.");
-      return false;
-    }
-    // Keep the previous tab checkpoint until the new world lease is durable.
-    // Otherwise a second F5 during the setting round-trip loses both versions.
-    if (game.user.isGM && this.sessionReadyRaceId !== this.raceId) {
-      this.pendingRecoverySave = { raceId: this.raceId, checkpoint };
-      return false;
-    }
-    const saved = this.recoveryStore.save({ lobby: this.lobby, race: this.activeRace, checkpoint });
-    if (!saved) this.#warnRecoveryUnavailable();
-    return saved;
-  }
-
-  #warnRecoveryUnavailable(message = "Сохранение гонки для F5 недоступно. Перезагрузка ведущего может потребовать сброса заезда.") {
-    if (this.recoveryWarningShown) return;
-    this.recoveryWarningShown = true;
-    globalThis.ui?.notifications?.warn?.(message);
-  }
-
-  takeRecoveryCheckpoint(raceId) {
-    if (raceId !== this.raceId) return null;
-    const checkpoint = this.recoveryCheckpoint;
-    this.recoveryCheckpoint = null;
-    return checkpoint;
-  }
-
-  /** The world lease invalidates old tab saves after stop/finish/GM takeover. */
-  #writeSession(owner = this.lobby) {
-    if (!game.user.isGM || owner?.hostId !== game.user.id
-      || (owner.hostInstanceId && owner.hostInstanceId !== this.instanceId)) return;
-    const authority = { lobbyId: owner.id, hostId: owner.hostId, hostEpoch: Number(owner.hostEpoch) || 0,
-      hostInstanceId: owner.hostInstanceId ?? null, hostClaimId: owner.hostClaimId ?? owner.hostId,
-      hostClaimedAt: Number(owner.hostClaimedAt ?? owner.createdAt) || 0 };
-    const generation = ++this.sessionWriteGeneration;
-    this.sessionWritePending = true;
-    if (this.sessionRetry != null) clearTimeout(this.sessionRetry);
-    this.sessionRetry = null;
-    this.nextSessionRenewAt = performance.now() + RECOVERY_LEASE_RENEW_MS;
-    const value = this.activeRace?.phase === "race" ? {
-      raceId: this.raceId, protocol: PROTOCOL_VERSION, ...authority
-    } : {};
-    // Renewing the same authority does not invalidate its durable tab save.
-    // Only a different race (or stop) must wait for a new world-setting ACK.
-    if (this.sessionReadyRaceId !== value.raceId) this.sessionReadyRaceId = null;
-    if (!value.raceId) this.pendingRecoverySave = null;
-    this.sessionWrite = this.sessionWrite.catch(() => {}).then(async () => {
-      // Settings writes are asynchronous. A queued write from an old race or a
-      // defeated GM must not overwrite the winner's durable recovery lease.
-      const stillOwner = this.lobby
-        ? this.lobby.id === authority.lobbyId && this.lobby.hostId === authority.hostId
-          && (Number(this.lobby.hostEpoch) || 0) === authority.hostEpoch
-          && (this.lobby.hostInstanceId ?? null) === authority.hostInstanceId && !this.recoveryRequired
-        : this.closedLobbyIds.has(authority.lobbyId);
-      if (generation !== this.sessionWriteGeneration || !stillOwner
-        || (value.raceId && (this.raceId !== value.raceId || !this.isHost))) return;
-      const durable = game.settings.get(MODULE_ID, "raceSession");
-      if (durable?.raceId && durable.protocol === PROTOCOL_VERSION) {
-        const sameAuthority = durable.lobbyId === authority.lobbyId && durable.hostId === authority.hostId
-          && (Number(durable.hostEpoch) || 0) === authority.hostEpoch
-          && (durable.hostInstanceId ?? null) === authority.hostInstanceId;
-        const newerClaim = durable.lobbyId === authority.lobbyId && this.#compareLobbyOwnership(authority, durable) > 0;
-        const retiredOwnLease = durable.hostId === authority.hostId
-          && (this.retiredRaceIds.has(durable.raceId) || this.closedLobbyIds.has(durable.lobbyId));
-        if (!sameAuthority && !newerClaim && !retiredOwnLease) {
-          // A different local lobby is not proof that the durable owner died.
-          // Renewals and even rejected broadcasts from that owner postpone this
-          // recovery. Probe it while observing, and retry without losing the
-          // latest pending checkpoint or touching the competing live race.
-          if (durable.lobbyId === authority.lobbyId
-            || !this.recoveryLeaseGuard.canReplace(durable, { connected: game.socket.connected !== false })) {
-            if (durable.lobbyId !== authority.lobbyId) {
-              if (value.raceId && this.pendingRecoverySave) this.#warnRecoveryUnavailable(
-                "Сохранение для F5 ожидает завершения прежней сессии. Пока перезагрузка ведущего может сбросить текущий заезд.");
-              this.sessionRetry = setTimeout(() => {
-                this.sessionRetry = null;
-                if (generation === this.sessionWriteGeneration) this.#writeSession(owner);
-              }, 2000);
-              this.sessionRetry?.unref?.();
-              if (game.socket.connected !== false && performance.now() - this.lastLeaseProbeAt >= 10_000) {
-                this.lastLeaseProbeAt = performance.now();
-                this.requestState();
-              }
-            }
-            return;
-          }
-        }
-      }
-      if (value.raceId) value.expiresAt = Date.now() + RECOVERY_LEASE_MS;
-      await game.settings.set(MODULE_ID, "raceSession", value);
-      if (generation !== this.sessionWriteGeneration) return;
-      this.recoveryLeaseGuard.reset();
-      if (!value.raceId || this.raceId !== value.raceId || !this.isHost) return;
-      this.sessionReadyRaceId = value.raceId;
-      const pending = this.pendingRecoverySave;
-      this.pendingRecoverySave = null;
-      if (pending?.raceId === value.raceId) this.saveRecoveryCheckpoint(pending.checkpoint);
-    })
-      .catch(error => {
-        console.warn("FBL Need for Speed | не удалось сохранить состояние сессии", error);
-        this.#warnRecoveryUnavailable(value.raceId && this.sessionReadyRaceId === value.raceId
-          ? "Не удалось продлить запись восстановления. Локальные сохранения продолжаются; проверьте связь с сервером."
-          : undefined);
-      }).finally(() => {
-        if (generation === this.sessionWriteGeneration) this.sessionWritePending = false;
-      });
-  }
-
-  restoreSavedRace() {
-    if (this.recoveryAttempt) return this.recoveryAttempt;
-    const attempt = this.#probeSavedRace();
-    this.recoveryAttempt = attempt;
-    const clear = () => { if (this.recoveryAttempt === attempt) this.recoveryAttempt = null; };
-    void attempt.then(clear, clear);
-    return attempt;
-  }
-
-  cancelRecovery() {
-    this.recoveryGeneration++;
-    this.recoveryProbe?.cancel();
-  }
-
-  async #probeSavedRace() {
-    if (!game.user.isGM || this.activeRace || !this.initialized || game.socket.connected === false) return false;
-    let saved, lease, fingerprint;
-    try {
-      lease = game.settings.get(MODULE_ID, "raceSession");
-      saved = this.recoveryStore.load(lease);
-      fingerprint = JSON.stringify(lease);
-    } catch (_) { return false; }
-    if (!saved) return false;
-    const userId = game.user.id, generation = this.sessionWriteGeneration, recoveryGeneration = this.recoveryGeneration;
-    const probe = new RecoveryProbe(lease, {
-      connected: () => this.initialized && game.socket.connected !== false,
-      requestState: () => this.requestState()
-    });
-    this.recoveryProbe = probe;
-    const quiet = await probe.start();
-    if (this.recoveryProbe === probe) this.recoveryProbe = null;
-    if (!quiet || !this.initialized || game.socket.connected === false || game.user.id !== userId
-      || !game.user.isGM || this.activeRace || generation !== this.sessionWriteGeneration || recoveryGeneration !== this.recoveryGeneration
-      || this.retiredRaceIds.has(saved.race.raceId) || this.closedLobbyIds.has(saved.lobby.id)) return false;
-    try {
-      if (JSON.stringify(game.settings.get(MODULE_ID, "raceSession")) !== fingerprint) return false;
-      if (this.lobby && (this.lobby.phase !== "race" || this.lobby.id !== lease.lobbyId || this.lobby.hostId !== lease.hostId
-        || this.lobby.hostEpoch !== lease.hostEpoch
-        || (this.lobby.hostInstanceId ?? null) !== (lease.hostInstanceId ?? null))) return false;
-    } catch (_) { return false; }
-    return this.#restoreCheckpoint(saved);
-  }
-
-  #restoreCheckpoint(saved) {
-    try {
-      const race = this.#normalizeRace(saved.race, game.user.id, Date.now());
-      if (!race || race.lobbyId !== saved.lobby?.id || saved.lobby.hostId !== game.user.id) return false;
-      const checkpoint = typeof saved.checkpoint === "string" ? JSON.parse(saved.checkpoint) : saved.checkpoint;
-      const simulation = new RaceSimulation({ ...race.config, entries: race.entries,
-        track: generateTrack(race.config.seed, race.config.trackComplexity, race.config.environmentTheme) });
-      simulation.restoreCheckpoint(checkpoint, { resetInputs: true });
-      if (simulation.finished) return false;
-      const lobby = this.#normalizeLobby(saved.lobby);
-      lobby.hostEpoch += 1;
-      lobby.hostInstanceId = this.instanceId;
-      lobby.hostClaimedAt = Date.now();
-      lobby.hostClaimId = `${Date.now().toString(36)}:${this.instanceId}`;
-      this.#send({ type: "host-claim", lobby, abortRace: true, abortedRaceId: race.raceId });
-      if (!this.isHost || this.lobby.hostEpoch !== lobby.hostEpoch || this.lobby.hostClaimId !== lobby.hostClaimId) return false;
-      // A fresh transport identity fences queued frames, inputs and pit replies.
-      // Car IDs and the full sporting state remain the same.
-      race.raceId = `race-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-      race.startedAt = Date.now();
-      race.hostInstanceId = this.instanceId;
-      this.activeRace = race;
-      this.recoveryCheckpoint = simulation.exportCheckpoint();
-      this.lastSnapshot = simulation.snapshot();
-      this.lastFrame = encodeNormalizedFrame(normalizeRaceFrame(this.lastSnapshot, race));
-      this.snapshotSequence = 0;
-      this.lastReceivedSnapshotSequence = -1;
-      this.lastReceivedSimulationTick = -1;
-      this.pendingProbes.clear();
-      this.timing = null;
-      this.#writeSession();
-      this.saveRecoveryCheckpoint(JSON.stringify(this.recoveryCheckpoint));
-      this.#broadcastLobby();
-      this.#broadcastRaceState(null);
-      return true;
-    } catch (error) {
-      console.warn("FBL Need for Speed | сохранение гонки не удалось восстановить", error);
-      this.recoveryStore.clear();
-      return false;
-    }
   }
 
   /** A runtime restart gets a fresh input sequence namespace, even within the
@@ -1226,8 +1030,6 @@ export class RaceNetwork {
     if (this.lobby) this.lobby.phase = "results";
     this.activeRace.phase = "results";
     this.lastResults = safeResults;
-    this.recoveryStore.clear();
-    this.#writeSession();
     this.#send({
       type: "race-results",
       lobbyId: this.lobby?.id ?? null,
@@ -1242,8 +1044,6 @@ export class RaceNetwork {
     const raceId = this.activeRace?.raceId ?? null;
     this.lobby.phase = "lobby";
     this.activeRace = null;
-    this.recoveryStore.clear();
-    this.#writeSession();
     this.lastSnapshot = null;
     this.lastFrame = null;
     this.lastResults = null;
@@ -1255,7 +1055,6 @@ export class RaceNetwork {
 
   closeLobby() {
     if (!this.isHost || !this.lobby) return;
-    const leaseOwner = this.lobby;
     const lobbyId = this.lobby.id;
     const raceId = this.activeRace?.raceId ?? null;
     const hostEpoch = this.lobby.hostEpoch;
@@ -1264,8 +1063,6 @@ export class RaceNetwork {
     this.#rememberRetired(this.retiredRaceIds, raceId);
     this.lobby = null;
     this.activeRace = null;
-    this.recoveryStore.clear();
-    this.#writeSession(leaseOwner);
     this.lastSnapshot = null;
     this.lastFrame = null;
     this.lastResults = null;
@@ -1282,7 +1079,6 @@ export class RaceNetwork {
   recoverOrphanedSession() {
     if (!this.lobby || !this.hostOffline || !game.user.isGM) return false;
     const now = Date.now();
-    this.recoveryStore.clear();
     const wasRacing = this.lobby.phase === "race" || (this.recoveryRequired && this.lobby.phase === "results");
     const claimedLobby = clone(this.lobby);
     claimedLobby.hostId = game.user.id;
@@ -1300,7 +1096,6 @@ export class RaceNetwork {
     });
     if (!this.isHost || this.lobby.hostEpoch !== claimedLobby.hostEpoch
       || this.lobby.hostClaimId !== claimedLobby.hostClaimId) return false;
-    this.#writeSession();
     return true;
   }
 
@@ -1557,8 +1352,6 @@ export class RaceNetwork {
     try {
     if (!message?.id || this.seen.has(message.id)) return;
     if (message.protocolVersion !== PROTOCOL_VERSION || !messageFitsLimit(message)) return;
-    this.recoveryLeaseGuard.observe(message);
-    this.recoveryProbe?.observe(message);
     this.seen.add(message.id);
     if (this.seen.size > 5000) {
       const iterator = this.seen.values();
@@ -1842,6 +1635,16 @@ export class RaceNetwork {
         break;
       }
 
+      case "pit-activity": {
+        if (!this.isHost || !this.activeRace || message.raceId !== this.activeRace.raceId) break;
+        if (message.lobbyId !== this.lobby?.id || message.senderId !== message.userId) break;
+        const entry = this.activeRace.entries.find((candidate) => candidate.id === message.carId);
+        if (!entry || entry.userId !== message.senderId || entry.isBot) break;
+        if (!this.#acceptRate(`pit-activity:${message.senderId}:${message.carId}`, 500)) break;
+        this.#emit("pitActivity", message);
+        break;
+      }
+
       case "race-frame": {
         if (this.isHost || this.activeRace?.phase !== "race" || !this.#isExpectedHost(message)) break;
         if (message.lobbyId !== this.lobby?.id || message.raceId !== this.activeRace.raceId) break;
@@ -1921,8 +1724,6 @@ export class RaceNetwork {
     if (!this.lobby || this.recoveryRequired) return;
     this.#probeTiming();
     if (this.isHost) {
-      if (game.user.isGM && game.socket.connected !== false && !this.sessionWritePending
-        && this.activeRace?.phase === "race" && performance.now() >= this.nextSessionRenewAt) this.#writeSession();
       this.lastHostHeartbeat = Date.now();
       this.#send({
         type: "host-heartbeat",

@@ -3,7 +3,6 @@ import { RaceNetwork } from "../scripts/network.js";
 import { RaceSimulation, neutralInput } from "../scripts/physics.js";
 import { cloneDefaultBuild } from "../scripts/catalog.js";
 import { generateTrack } from "../scripts/track.js";
-import { RECOVERY_PROBE_MS } from "../scripts/netcode/recovery-probe.js";
 
 let clock = 10000, nextTimer = 1;
 const timers = new Map(), listeners = [], sent = [];
@@ -46,8 +45,6 @@ globalThis.foundry = {
   applications: { api: { ApplicationV2: MockApp, HandlebarsApplicationMixin: a => a, DialogV2: { confirm: async () => true } } }
 };
 const settingsState = new Map();
-const recoveryValues = new Map();
-globalThis.sessionStorage = { getItem: key => recoveryValues.get(key), setItem: (key, value) => recoveryValues.set(key, value), removeItem: key => recoveryValues.delete(key) };
 globalThis.game = {
   user: users.get("host"), users,
   settings: { get: (_m, key) => settingsState.get(key) ?? ({ build: {}, cameraMode: "overview", soundEnabled: false })[key],
@@ -148,7 +145,7 @@ const setup = () => {
   assert.equal(app.screen, "garage");
   assert.equal(app.rendered, false);
   app.runtime.start({ host: false, practice: true, raceId: "practice", config: {}, entries: [] });
-  app.screenStateMachine.transition("race");
+  app._screen = "race";
   const localSnapshot = { sentinel: true };
   app.runtime.currentSimulationSnapshot = localSnapshot;
   for (const [event, data] of [["start", host.activeRace], ["snapshot", {}], ["results", {}], ["stop", {}]]) {
@@ -279,13 +276,11 @@ const setup = () => {
   const simulation = new RaceSimulation({ track: generateTrack(88201, 2), entries: host.activeRace.entries });
   host.on("leaveRace", message => { simulation.handToBot(message.carId); host.sendSnapshot(simulation.snapshot()); });
   const app = new BigRacesApp(player);
-  const events = new Map();
-  app.element = { querySelector: () => null, addEventListener: (type, fn) => events.set(type, fn), contains: () => true };
+  app.element = { querySelector: () => null, addEventListener() {}, contains: () => true };
   for (const fn of player.handlers.start) fn(player.activeRace);
   await app._onRender({}, {});
   const click = async action => {
-    const button = { dataset: { action } };
-    events.get("click")({ target: { closest: () => button }, preventDefault() {} });
+    BigRacesApp.DEFAULT_OPTIONS.actions[action].call(app, { preventDefault() {} });
     await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
   };
   const raceId = player.raceId;
@@ -301,97 +296,6 @@ const setup = () => {
   assert.equal(app.screen, "race");
   assert.equal(app.runtime.localCarId, null, "resuming an abandoned car restored manual ownership");
   app.shutdown(); host.destroy(); player.destroy(); game.user = beforeUser;
-}
-
-// If Worker creation fails during F5 recovery, fallback must import the same
-// checkpoint rather than placing the cars back on the grid.
-{
-  const config = { seed: 88201, trackComplexity: 2, laps: 3, requiredPitStops: 1 };
-  const entries = [{ id: "car-host", userId: "host", name: "Host", build: cloneDefaultBuild() }];
-  const sim = new RaceSimulation({ ...config, entries, track: generateTrack(88201, 2) });
-  for (let tick = 0; tick < 420; tick++) sim.step();
-  Object.assign(sim.cars[0], { health: sim.cars[0].health - 20, heat: 31, lastInputSequence: 40,
-    currentInput: { ...neutralInput(), throttle: 1 } });
-  globalThis.Worker = class { constructor() { throw new Error("Worker blocked"); } };
-  const saves = [];
-  const runtime = new RaceRuntime({ network: { isHost: true, saveRecoveryCheckpoint: value => saves.push(value) },
-    isRaceActive: () => true, onFinished() {} });
-  const warn = console.warn; console.warn = () => {};
-  try { runtime.start({ config, entries, host: true, raceId: "fallback-recovery", checkpoint: sim.exportCheckpoint() }); }
-  finally { console.warn = warn; delete globalThis.Worker; }
-  assert.equal(runtime.simulationWorker, null);
-  assert.equal(runtime.simulation.tick, 420);
-  assert.equal(runtime.simulation.cars[0].health, sim.cars[0].health);
-  assert.equal(runtime.simulation.cars[0].heat, 31);
-  assert.deepEqual(runtime.simulation.cars[0].currentInput, neutralInput());
-  assert.equal(runtime.simulation.cars[0].lastInputSequence, -1);
-  assert.equal(JSON.parse(saves[0]).tick, 420);
-  runtime.stop();
-}
-
-// F5 resumes full authority, fences old transport packets even when the saved
-// tick precedes the player's last frame, and reassigns the same human cars.
-{
-  await new Promise(resolve => setImmediate(resolve));
-  const { host, player } = setup();
-  await host.sessionWrite;
-  const sim = new RaceSimulation({ ...host.activeRace.config, entries: host.activeRace.entries,
-    track: generateTrack(host.activeRace.config.seed, host.activeRace.config.trackComplexity, host.activeRace.config.environmentTheme) });
-  Object.assign(sim, { tick: 6200, simulationTime: 103.333, time: 99.933, countdown: 0, started: true });
-  Object.assign(sim.cars[0], { lap: 1, nextSector: 2, pitState: "service", pitWord: "ядро", pitAttemptId: "f5-attempt", pitServiceTimer: 2.7 });
-  as("host", () => host.sendSnapshot({ ...sim.snapshot(), tick: 6500 }));
-  const staleFrame = structuredClone(sent.findLast(m => m.type === "race-frame"));
-  as("player", () => player.sendInput("car-player", { throttle: 1 }, 999));
-  advance(8);
-  const staleInput = structuredClone(sent.findLast(m => m.type === "race-input"));
-  assert.equal(as("host", () => host.saveRecoveryCheckpoint(JSON.stringify(sim.exportCheckpoint()))), true);
-  const oldRaceId = host.raceId;
-  const dismissedApp = as("player", () => new BigRacesApp(player));
-  dismissedApp.dismissedRaceId = oldRaceId;
-  as("host", () => host.destroy());
-  const reloaded = makeNetwork("host");
-  const app = as("host", () => new BigRacesApp(reloaded));
-  const restoring = as("host", () => reloaded.restoreSavedRace());
-  advance(RECOVERY_PROBE_MS);
-  assert.equal(await restoring, true);
-  assert.equal(JSON.parse(recoveryValues.get(as("host", () => reloaded.recoveryStore.key))).race.raceId, oldRaceId,
-    "unacknowledged world lease overwrote the last durable checkpoint");
-  await reloaded.sessionWrite;
-  assert.equal(JSON.parse(recoveryValues.get(as("host", () => reloaded.recoveryStore.key))).race.raceId, reloaded.raceId);
-  assert.notEqual(reloaded.raceId, oldRaceId);
-  assert.equal(player.raceId, reloaded.raceId);
-  assert.equal(reloaded.activeRace.sessionId, oldRaceId);
-  assert.equal(player.lastSnapshot.tick, 6200, "new transport retained the old monotonic tick window");
-  assert.equal(dismissedApp.screen, "garage", "F5 pulled a player back into a race they had left");
-  assert.equal(app.screen, "race");
-  assert.equal(app.runtime.simulation.tick, 6200);
-  assert.equal(app.runtime.simulation.cars[0].lap, 1);
-  assert.equal(app.runtime.simulation.cars[0].pitAttemptId, "f5-attempt");
-  assert.equal(app.runtime.localCarId, "car-host");
-  assert.equal(as("player", () => player.participantCarId), "car-player");
-  const oldEpoch = staleFrame.hostEpoch;
-  let inputs = 0;
-  reloaded.on("input", () => inputs++);
-  const deliver = message => { for (const listener of [...listeners]) as(listener.owner, () => listener.fn(message)); };
-  deliver({ ...staleFrame, id: "delayed-old-frame" });
-  deliver({ ...staleInput, id: "delayed-old-input" });
-  deliver({ ...staleFrame, type: "lobby-closed", id: "delayed-old-close", hostEpoch: oldEpoch });
-  assert.equal(inputs, 0);
-  assert.equal(player.lastSnapshot.tick, 6200);
-  assert.ok(player.lobby && reloaded.lobby, "old host epoch closed the resumed lobby");
-  as("player", () => player.sendInput("car-player", { throttle: 1 }, 1)); advance(8);
-  assert.equal(inputs, 1, "fresh low sequence was rejected after resume");
-  assert.equal(app.runtime.simulation.cars[1].currentInput.throttle, 1);
-  as("host", () => app.shutdown());
-  as("player", () => dismissedApp.shutdown());
-  as("host", () => reloaded.stopRace());
-  await reloaded.sessionWrite;
-  assert.deepEqual(settingsState.get("raceSession"), {});
-  const nextReload = makeNetwork("host");
-  assert.equal(await as("host", () => nextReload.restoreSavedRace()), false, "stop revived a stale save");
-  as("host", () => reloaded.closeLobby());
-  assert.equal(player.lobby, null, "the resumed epoch could not close its lobby");
-  nextReload.destroy(); reloaded.destroy(); player.destroy();
 }
 
 // A player's F5 keeps the race ID but must retire its old input namespace.
@@ -443,56 +347,9 @@ const setup = () => {
   host.destroy();reloaded.destroy();
 }
 
-// A queued world-setting write must recheck its owner before issuing I/O.
-// Otherwise a GM who has already lost authority can invalidate the winner's F5.
-{
-  await new Promise(resolve=>setImmediate(resolve));
-  const {host,player}=setup();
-  const oldRace=host.raceId;
-  users.set('winner',{id:'winner',name:'Winner',isGM:true,active:true});
-  const lobby={...host.lobby,hostId:'winner',hostEpoch:1,hostClaimedAt:Date.now(),hostClaimId:'winning-claim',phase:'lobby'};
-  const winnerLease={raceId:'winner-race',lobbyId:lobby.id,hostId:'winner',hostEpoch:1};
-  as('winner',()=>game.socket.emit('test',{type:'host-claim',id:'new-authority-before-write',protocolVersion:host.activeRace.protocolVersion,
-    senderId:'winner',sentAt:Date.now(),lobby,abortRace:true,abortedRaceId:oldRace}));
-  settingsState.set('raceSession',winnerLease);
-  await host.sessionWrite;
-  assert.deepEqual(settingsState.get('raceSession'),winnerLease,'obsolete GM overwrote the current world lease');
-  host.destroy();player.destroy();users.delete('winner');
-}
-
-// Superseding queued operations must still persist a newly started race, and
-// an explicit close must clear its own lease even after lobby becomes null.
-{
-  settingsState.delete('raceSession');
-  const {host,player}=setup();
-  const entries=host.activeRace.entries;
-  as('host',()=>host.stopRace());
-  as('host',()=>host.startRace(entries));
-  await host.sessionWrite;
-  assert.equal(settingsState.get('raceSession').raceId,host.raceId);
-  as('host',()=>host.closeLobby());
-  await host.sessionWrite;
-  assert.deepEqual(settingsState.get('raceSession'),{});
-  host.destroy();player.destroy();
-}
-
-// A newer durable owner can be visible before its socket claim arrives. The
-// equal-epoch tie-break must agree with lobby election, not just compare epochs.
-for(const epoch of [0,1]) {
-  settingsState.delete('raceSession');
-  const {host,player}=setup();
-  const durable={raceId:'durable-winner',protocol:host.activeRace.protocolVersion,lobbyId:host.lobby.id,
-    hostId:'winner',hostInstanceId:'winner-instance',hostEpoch:epoch,hostClaimedAt:1,hostClaimId:'winner'};
-  settingsState.set('raceSession',durable);
-  await host.sessionWrite;
-  assert.deepEqual(settingsState.get('raceSession'),durable,'pending write defeated the durable owner');
-  host.destroy();player.destroy();
-}
-
 // A resumed race-state may precede the replacement host metadata. Existing
 // lobby knowledge must not make that reply disappear permanently.
 for(const claimFirst of [false,true]) {
-  settingsState.delete('raceSession');
   const {host,player}=setup(),previous=player.raceId;
   const lobby={...host.lobby,hostEpoch:1,hostInstanceId:'replacement-instance',hostClaimedAt:1,hostClaimId:'replacement'};
   const race={...host.activeRace,raceId:'replacement-race',hostInstanceId:lobby.hostInstanceId};
@@ -507,9 +364,8 @@ for(const claimFirst of [false,true]) {
 }
 
 // The same GM account in two tabs must have exactly one simulation owner.
-// A secondary tab spectates, including when the original owner resumes via F5.
+// A secondary tab spectates rather than starting a competing Worker.
 {
-  settingsState.delete('raceSession');
   const previousWorker=globalThis.Worker;let liveWorkers=0;
   globalThis.Worker=class {
     constructor(){liveWorkers++;this.alive=true;}
@@ -527,111 +383,10 @@ for(const claimFirst of [false,true]) {
   assert.equal(liveWorkers,1,'a second GM tab forked the authoritative simulation');
   assert.equal(primaryApp.runtime.isHost,true);assert.equal(secondaryApp.runtime.isHost,false);
   assert.equal(secondaryApp.runtime.localCarId,null,'secondary GM tab claimed the primary driver');
-  await host.sessionWrite;
-  const simulation=new RaceSimulation({...host.activeRace.config,track:generateTrack(88201,2),entries});
-  as('host',()=>host.saveRecoveryCheckpoint(JSON.stringify(simulation.exportCheckpoint())));
-  as('host',()=>primaryApp.shutdown());host.destroy();
-  assert.equal(liveWorkers,0);
-  const resumed=makeNetwork('host'),resumedApp=as('host',()=>new BigRacesApp(resumed));
-  const restoring=as('host',()=>resumed.restoreSavedRace());
-  advance(RECOVERY_PROBE_MS);
-  assert.equal(await restoring,true);
-  await resumed.sessionWrite;
-  assert.equal(liveWorkers,1,'F5 created competing workers in the other GM tab');
-  assert.equal(resumedApp.runtime.isHost,true);
-  assert.equal(secondaryApp.runtime.isHost,false);
-  assert.equal(secondaryApp.runtime.localCarId,null);
-  assert.notEqual(resumed.lobby.hostInstanceId,host.instanceId);
-  as('host',()=>resumed.stopRace());resumedApp.shutdown();secondaryApp.shutdown();
-  resumed.destroy();duplicate.destroy();player.destroy();
+  as('host',()=>host.stopRace());primaryApp.shutdown();secondaryApp.shutdown();
+  host.destroy();duplicate.destroy();player.destroy();
   assert.equal(liveWorkers,0);
   if(previousWorker===undefined)delete globalThis.Worker;else globalThis.Worker=previousWorker;
-}
-
-// Opening/duplicating a tab can clone the entire sessionStorage checkpoint.
-// A live owner must keep authority and the player's newer tick, even when its
-// state reply is delayed. The copied save itself must never claim authority.
-for (const delay of [0, 900, "drop-first"]) {
-  settingsState.delete("raceSession");
-  const previousWorker = globalThis.Worker, originalStorage = globalThis.sessionStorage;
-  let workers = 0;
-  globalThis.Worker = class {
-    constructor() { workers++; }
-    addEventListener(type, fn) { if (type === "message") this.listener = fn; }
-    removeEventListener() {}
-    postMessage(message) { if (message.type === "init") setTimeout(() => this.listener({ data: { type: "ready", raceId: message.raceId } }), 1); }
-    terminate() { workers--; }
-  };
-  const { host, player } = setup();
-  const primaryApp = as("host", () => new BigRacesApp(host));
-  const entries = host.activeRace.entries;
-  as("host", () => host.stopRace()); as("host", () => host.startRace(entries));
-  await host.sessionWrite;
-  const sim = new RaceSimulation({ ...host.activeRace.config, entries,
-    track: generateTrack(host.activeRace.config.seed, host.activeRace.config.trackComplexity, host.activeRace.config.environmentTheme) });
-  sim.tick = 600;
-  assert.equal(as("host", () => host.saveRecoveryCheckpoint(JSON.stringify(sim.exportCheckpoint()))), true);
-  as("host", () => host.sendSnapshot({ ...sim.snapshot(), tick: 900 }));
-  const copiedValues = new Map(recoveryValues), oldRaceId = host.raceId, oldEpoch = host.lobby.hostEpoch;
-  globalThis.sessionStorage = { getItem: key => copiedValues.get(key),
-    setItem: (key, value) => copiedValues.set(key, value), removeItem: key => copiedValues.delete(key) };
-  const duplicate = makeNetwork("host"), secondaryApp = as("host", () => new BigRacesApp(duplicate));
-  const originalEmit = game.socket.emit;
-  let requests = 0;
-  game.socket.emit = (...args) => {
-    if (args[1].type === "state-request" && ++requests === 1 && delay === "drop-first") return;
-    originalEmit(...args);
-  };
-  wireDelay.set("lobby-state", Number(delay) || 0); wireDelay.set("race-state", Number(delay) || 0);
-  const restoring = as("host", () => duplicate.restoreSavedRace());
-  assert.equal(as("host", () => duplicate.restoreSavedRace()), restoring, "parallel startup did not share its probe");
-  advance(RECOVERY_PROBE_MS);
-  assert.equal(await restoring, false, "a copied tab stole a live race");
-  assert.equal(host.raceId, oldRaceId); assert.equal(player.raceId, oldRaceId);
-  assert.equal(host.lobby.hostEpoch, oldEpoch);
-  assert.equal(as("host", () => host.isHost), true);
-  assert.equal(player.lastSnapshot.tick, 900, "a copied checkpoint rolled back the player");
-  assert.equal(secondaryApp.runtime.isHost, false);
-  assert.equal(secondaryApp.runtime.localCarId, null);
-  assert.equal(workers, 1, "a copied tab started another authoritative Worker");
-  assert.ok(!sent.some(message => message.type === "host-claim"));
-  if (delay === "drop-first") assert.ok(requests >= 2, "lost discovery was not retried");
-  game.socket.emit = originalEmit;
-  globalThis.sessionStorage = originalStorage;
-  wireDelay.clear();
-  as("host", () => host.stopRace()); primaryApp.shutdown(); secondaryApp.shutdown();
-  host.destroy(); duplicate.destroy(); player.destroy();
-  assert.equal(workers, 0);
-  if (previousWorker === undefined) delete globalThis.Worker; else globalThis.Worker = previousWorker;
-}
-
-// Recovery is an asynchronous operation, so an intervening lifecycle/lease
-// change must fence the commit even after a quiet probe has just completed.
-for (const interrupt of ["destroy", "close", "cancel-after-quiet", "offline", "lease-change", "new-lobby", "peer-results", "suspended"]) {
-  settingsState.delete("raceSession");
-  const { host, player } = setup();
-  await host.sessionWrite;
-  const sim = new RaceSimulation({ ...host.activeRace.config, entries: host.activeRace.entries,
-    track: generateTrack(host.activeRace.config.seed, host.activeRace.config.trackComplexity, host.activeRace.config.environmentTheme) });
-  as("host", () => host.saveRecoveryCheckpoint(JSON.stringify(sim.exportCheckpoint())));
-  host.destroy();
-  if (interrupt === "peer-results") { player.hostOffline = true; player.lobby.phase = "results"; }
-  else player.destroy();
-  const returning = makeNetwork("host"), app = as("host", () => new BigRacesApp(returning));
-  const restoring = as("host", () => returning.restoreSavedRace());
-  if (interrupt === "destroy") returning.destroy();
-  if (interrupt === "close") await app._preClose({});
-  if (interrupt === "offline") game.socket.connected = false;
-  if (interrupt === "lease-change") settingsState.set("raceSession", { ...settingsState.get("raceSession"), expiresAt: Date.now() + 1 });
-  if (interrupt === "new-lobby") as("host", () => returning.createLobby({ build: cloneDefaultBuild() }));
-  if (interrupt === "suspended") { clock += 2000; for (const timer of timers.values()) timer.at += 2000; }
-  advance(RECOVERY_PROBE_MS);
-  if (interrupt === "cancel-after-quiet") returning.cancelRecovery();
-  assert.equal(await restoring, false, `${interrupt} allowed delayed recovery`);
-  assert.equal(returning.activeRace, null);
-  assert.ok(!sent.some(message => message.type === "host-claim"));
-  delete game.socket.connected;
-  app.shutdown(); returning.destroy(); player.destroy();
 }
 
 // The object saved during a setting round-trip must remain the comparison and
@@ -673,13 +428,12 @@ for (const role of ["player", "host"]) for (const changed of ["currentRaceId", "
   const network = role === "host" ? host : player;
   const app = new BigRacesApp(network);
   for (const fn of network.handlers.start) fn(network.activeRace);
-  const events = new Map();
-  app.element = { querySelector: () => null, addEventListener: (type, fn) => events.set(type, fn), contains: () => true };
+  app.element = { querySelector: () => null, contains: () => true };
   await app._onRender({}, {});
   let answer;
   foundry.applications.api.DialogV2.confirm = () => new Promise(resolve => { answer = resolve; });
   const actions = sent.length;
-  events.get("click")({ target: { closest: () => ({ dataset: { action: "abandon-race" } }) }, preventDefault() {} });
+  BigRacesApp.DEFAULT_OPTIONS.actions["abandon-race"].call(app, { preventDefault() {} });
   app.runtime[changed] = "replacement-" + changed;
   answer(true);
   await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
@@ -687,87 +441,6 @@ for (const role of ["player", "host"]) for (const changed of ["currentRaceId", "
   assert.equal(sent.slice(actions).some(m => ["leave-race", "stop-race"].includes(m.type)), false);
   app.shutdown(); host.destroy(); player.destroy(); game.user = beforeUser;
   foundry.applications.api.DialogV2.confirm = async () => true;
-}
-
-// An unrelated expired lease is recoverable, but a live owner keeps it even
-// when all of its ordinary lobby broadcasts are rejected by the racing lobby.
-{
-  const { host, player } = setup();
-  const orphan = { raceId: "orphan-race", lobbyId: "orphan-lobby", hostId: "orphan",
-    hostInstanceId: "orphan-instance", hostEpoch: 0, protocol: host.activeRace.protocolVersion, expiresAt: Date.now() - 1 };
-  settingsState.set("raceSession", orphan);
-  let savedCheckpoint = null;
-  host.recoveryStore.save = data => { savedCheckpoint = data.checkpoint; return true; };
-  assert.equal(host.saveRecoveryCheckpoint("latest-checkpoint"), false);
-  await host.sessionWrite;
-  assert.deepEqual(settingsState.get("raceSession"), orphan);
-  for (let i = 0; i < 50; i++) {
-    game.socket.emit("test", { type: "host-heartbeat", id: "orphan-heartbeat-" + i,
-      senderId: "orphan", protocolVersion: orphan.protocol, hostInstanceId: orphan.hostInstanceId,
-      hostEpoch: 0, lobbyId: orphan.lobbyId, raceId: orphan.raceId });
-    advance(2000); await host.sessionWrite;
-  }
-  assert.deepEqual(settingsState.get("raceSession"), orphan, "live cross-lobby owner was overwritten");
-  for (let i = 0; i < 46; i++) { advance(2000); await host.sessionWrite; }
-  assert.equal(settingsState.get("raceSession").raceId, host.raceId, "quiet expired cross-lobby lease blocked recovery forever");
-  assert.equal(host.sessionReadyRaceId, host.raceId);
-  assert.equal(savedCheckpoint, "latest-checkpoint");
-  assert.ok(settingsState.get("raceSession").expiresAt > Date.now());
-  host.destroy(); player.destroy();
-}
-
-// Periodic renewals never enqueue a growing promise/socket backlog when the
-// transport is offline or a world-setting acknowledgement is slow.
-{
-  const originalInterval = window.setInterval, originalSet = game.settings.set;
-  const previousConnected = game.socket.connected;
-  const heartbeats = [];
-  window.setInterval = fn => { heartbeats.push({ owner: game.user.id, fn }); return heartbeats.length; };
-  settingsState.delete("raceSession");
-  const { host, player } = setup();
-  await host.sessionWrite;
-  let release, writes = 0;
-  const pending = new Promise(resolve => { release = resolve; });
-  game.settings.set = async (...args) => { writes++; await pending; return originalSet(...args); };
-  const heartbeat = () => as("host", heartbeats.find(h => h.owner === "host").fn);
-  game.socket.connected = false;
-  advance(31_000); heartbeat();
-  assert.equal(writes, 0, "offline heartbeat queued a lease RPC");
-  game.socket.connected = true;
-  heartbeat(); await Promise.resolve(); await Promise.resolve();
-  assert.equal(writes, 1);
-  for (let i = 0; i < 4; i++) { advance(31_000); heartbeat(); await Promise.resolve(); }
-  assert.equal(writes, 1, "slow setting ACK queued repeated lease renewals");
-  release(); await host.sessionWrite;
-  assert.equal(host.sessionWritePending, false);
-  game.settings.set = originalSet;
-  window.setInterval = originalInterval;
-  if (previousConnected === undefined) delete game.socket.connected;
-  else game.socket.connected = previousConnected;
-  host.destroy(); player.destroy();
-}
-
-// A suspension, disconnect, or renewed durable lease restarts the observation
-// period. Wall-clock jumps alone never authorize replacing an active owner.
-{
-  const { RecoveryLeaseGuard, RECOVERY_LEASE_MS } = await import("../scripts/netcode/recovery-lease.js");
-  const lease = { raceId: "a", lobbyId: "a", hostId: "old", expiresAt: 1 };
-  const guard = new RecoveryLeaseGuard();
-  let now = 0;
-  const check = (connected = true) => guard.canReplace(lease, { now, wallNow: 1e15, connected });
-  assert.equal(check(), false);
-  now = 100_000;
-  assert.equal(check(), false, "tab suspension counted as a quiet observation");
-  for (let i = 0; i < 44; i++) { now += 2000; assert.equal(check(), false); }
-  now += 2000;
-  assert.equal(check(), true);
-  assert.equal(check(false), false);
-  now += 2000;
-  assert.equal(check(), false, "disconnect did not reset quiet observation");
-  for (let i = 0; i < RECOVERY_LEASE_MS / 2000; i++) { now += 2000; check(); }
-  assert.equal(check(), true);
-  lease.expiresAt = 2;
-  assert.equal(check(), false, "a renewal did not reset the observed durable identity");
 }
 
 // Foundry serializes a render queued by stopRace behind close(). The close
@@ -795,13 +468,13 @@ for(const role of ['host','player']) {
 // navigation/close or supersede the user's newer launch intent.
 for(const outcome of ['navigate','close','latest']) {
   listeners.length=0;const network=makeNetwork('host'),app=new BigRacesApp(network);
-  const events=new Map();app.element={querySelector:()=>null,querySelectorAll:()=>[],addEventListener:(type,fn)=>events.set(type,fn),contains:()=>true};
+  app.element={querySelector:()=>null,querySelectorAll:()=>[],contains:()=>true};
   app.rendered=true;await app._onRender({},{});
   const starts=[];app.runtime.start=options=>starts.push(options);
   const originalSet=game.settings.set;let release;
   const gate=new Promise(resolve=>release=resolve);
   game.settings.set=async()=>{await gate;};
-  const click=action=>events.get('click')({target:{closest:()=>({dataset:{action}})},preventDefault(){}});
+  const click=action=>BigRacesApp.DEFAULT_OPTIONS.actions[action].call(app,{preventDefault(){}});
   click('practice');
   if(outcome==='navigate')click('show-lobby');
   if(outcome==='close'){await app._preClose({});await app._onClose({});app.rendered=false;}
@@ -819,42 +492,24 @@ for(const action of ['results-lobby','show-garage','show-lobby']) {
   for(const fn of player.handlers.start)fn(player.activeRace);
   as('host',()=>host.sendResults({cars:host.activeRace.entries.map((e,i)=>({id:e.id,finished:true,finishTime:100+i}))}));
   assert.equal(app.screen,'results');
-  const events=new Map();app.element={querySelector:()=>null,querySelectorAll:()=>[],addEventListener:(type,fn)=>events.set(type,fn),contains:()=>true};
+  app.element={querySelector:()=>null,querySelectorAll:()=>[],contains:()=>true};
   await app._onRender({},{});
-  events.get('click')({target:{closest:()=>({dataset:{action}})},preventDefault(){}});
+  BigRacesApp.DEFAULT_OPTIONS.actions[action].call(app,{preventDefault(){}});
   advance(1100);player.requestState();
   assert.equal(app.screen,action==='show-garage'?'garage':'lobby',`state reply undid ${action}`);
   app.shutdown();host.destroy();player.destroy();game.user=beforeUser;
 }
 
-// A player can host, but cannot maintain the world lease required for F5. Do
-// not report such a checkpoint as saved, or repeatedly write an unusable save.
-{
-  listeners.length=0;const beforeUser=game.user;game.user=users.get('player');
-  const network=makeNetwork('player'),originalWarn=ui.notifications.warn,warnings=[];
-  ui.notifications.warn=message=>warnings.push(message);
-  network.createLobby({build:cloneDefaultBuild(),config:{seed:88201,bots:0}});
-  const entries=[{id:'player-car',userId:'player',build:cloneDefaultBuild()}];
-  network.startRace(entries);
-  let writes=0;network.recoveryStore.save=()=>{writes++;return true;};
-  assert.equal(network.saveRecoveryCheckpoint('not-recoverable'),false);
-  assert.equal(network.saveRecoveryCheckpoint('still-not-recoverable'),false);
-  assert.equal(writes,0);assert.equal(warnings.length,1);
-  network.stopRace();network.startRace(entries);network.saveRecoveryCheckpoint('new-race');
-  assert.equal(warnings.length,2,'a new race suppressed its recovery warning');
-  ui.notifications.warn=originalWarn;network.destroy();game.user=beforeUser;
-}
-
 // A failed build write stays on the current form with its draft intact and
 // produces a handled error, rather than an unhandled event-handler rejection.
 {
-  listeners.length=0;const network=makeNetwork('host'),app=new BigRacesApp(network),events=new Map();
-  app.element={querySelector:()=>null,querySelectorAll:()=>[],addEventListener:(type,fn)=>events.set(type,fn),contains:()=>true};
+  listeners.length=0;const network=makeNetwork('host'),app=new BigRacesApp(network);
+  app.element={querySelector:()=>null,querySelectorAll:()=>[],contains:()=>true};
   app.rendered=true;await app._onRender({},{});app.garage.build.name='Unsaved draft';
   const originalSet=game.settings.set,originalError=ui.notifications.error,originalConsole=console.error,errors=[];
   game.settings.set=async()=>{throw new Error('client storage unavailable');};
   ui.notifications.error=message=>errors.push(message);console.error=()=>{};
-  events.get('click')({target:{closest:()=>({dataset:{action:'save-build'}})},preventDefault(){}});
+  BigRacesApp.DEFAULT_OPTIONS.actions['save-build'].call(app,{preventDefault(){}});
   for(let i=0;i<8;i++)await Promise.resolve();
   assert.equal(errors.length,1);assert.equal(app.screen,'garage');assert.equal(app.garage.build.name,'Unsaved draft');
   assert.notEqual(app.garage.comparisonBuild.name,'Unsaved draft');
@@ -895,10 +550,9 @@ for(const action of ['results-lobby','show-garage','show-lobby']) {
   game.settings.set=originalSet;ui.notifications.warn=originalWarn;console.warn=originalConsoleWarn;delete document.querySelectorAll;
 }
 
-// A GM who recovers another host's lobby need not be a driver. Starting and
-// restoring the race must still create exactly one authoritative Worker.
+// A GM who recovers another host's lobby need not be a driver. Starting the
+// race must still create exactly one authoritative Worker while duplicates spectate.
 {
-  settingsState.delete("raceSession");
   const { host, player } = setup(), previousWorker = globalThis.Worker, previousUser = game.user;
   const rescuerId = "rescue-gm";
   users.set(rescuerId, { id: rescuerId, name: "Rescue GM", isGM: true, active: true });
@@ -925,58 +579,85 @@ for(const action of ['results-lobby','show-garage','show-lobby']) {
   as(rescuerId, () => duplicate.requestState());
   assert.equal(duplicateApp.runtime.isHost, false);
   assert.equal(liveWorkers, 1, "secondary GM window started a second Worker");
-  await rescuer.sessionWrite;
-  const config = rescuer.activeRace.config;
-  const sim = new RaceSimulation({ ...config, entries, track: generateTrack(config.seed, config.trackComplexity, config.environmentTheme) });
-  assert.equal(as(rescuerId, () => rescuer.saveRecoveryCheckpoint(JSON.stringify(sim.exportCheckpoint()))), true);
-  app.shutdown(); rescuer.destroy();
-  const returning = makeNetwork(rescuerId), returningApp = as(rescuerId, () => new BigRacesApp(returning));
-  const restoring = as(rescuerId, () => returning.restoreSavedRace());
-  advance(RECOVERY_PROBE_MS);
-  assert.equal(await restoring, true);
-  await returning.sessionWrite;
-  assert.equal(returningApp.runtime.isHost, true, "a non-participant GM did not restore authority");
-  assert.equal(returningApp.runtime.localCarId, null);
-  assert.equal(liveWorkers, 1);
-  as(rescuerId, () => returning.stopRace());
-  returningApp.shutdown(); duplicateApp.shutdown(); returning.destroy(); duplicate.destroy(); player.destroy();
+  as(rescuerId, () => rescuer.stopRace());
+  app.shutdown(); duplicateApp.shutdown(); rescuer.destroy(); duplicate.destroy(); player.destroy();
   assert.equal(liveWorkers, 0);
   users.delete(rescuerId);
   game.user = previousUser;
   if (previousWorker === undefined) delete globalThis.Worker; else globalThis.Worker = previousWorker;
 }
 
-// Renewing an already durable same-race lease must not pause tab checkpoints,
-// even with a slow ACK or failed write. A replacement race still waits for ACK.
-for (const failure of [false, true]) {
-  const originalInterval = window.setInterval, originalSet = game.settings.set, originalWarn = console.warn;
-  const heartbeats = [];
-  window.setInterval = fn => { heartbeats.push({ owner: game.user.id, fn }); return heartbeats.length; };
-  settingsState.delete("raceSession");
-  const { host, player } = setup();
-  await host.sessionWrite;
-  const saved = [];
-  host.recoveryStore.save = data => { saved.push(data.checkpoint); return true; };
-  assert.equal(host.saveRecoveryCheckpoint("before-renewal"), true);
-  let finish;
-  const gate = new Promise((resolve, reject) => { finish = failure ? () => reject(new Error("renewal failed")) : resolve; });
-  game.settings.set = async (...args) => { await gate; return originalSet(...args); };
-  console.warn = () => {};
-  advance(31_000);
-  as("host", heartbeats.find(h => h.owner === "host").fn);
-  await Promise.resolve(); await Promise.resolve();
-  assert.equal(host.saveRecoveryCheckpoint("during-renewal"), true, "same-race renewal paused tab checkpoints");
-  finish(); await host.sessionWrite;
-  assert.equal(host.saveRecoveryCheckpoint("after-renewal"), true, "failed renewal disabled tab checkpoints");
-  assert.deepEqual(saved, ["before-renewal", "during-renewal", "after-renewal"]);
-  game.settings.set = originalSet;
-  const entries = host.activeRace.entries;
-  host.stopRace(); host.startRace(entries);
-  assert.equal(host.saveRecoveryCheckpoint("new-race-before-ack"), false, "replacement race reused the old durable lease");
-  await host.sessionWrite;
-  assert.equal(saved.at(-1), "new-race-before-ack", "new-race checkpoint was not flushed after ACK");
-  host.destroy(); player.destroy();
-  window.setInterval = originalInterval; game.settings.set = originalSet; console.warn = originalWarn;
+// Closing the window as an active driver prompts for confirmation so players do not lose focus accidentally.
+{
+  const { host, player } = setup(), beforeUser = game.user;
+  game.user = users.get("player");
+  const app = new BigRacesApp(player);
+  for (const fn of player.handlers.start) fn(player.activeRace);
+  let confirms = 0;
+  foundry.applications.api.DialogV2.confirm = async () => { confirms++; return false; };
+  await app.close({});
+  assert.equal(confirms, 1, "active driver close did not ask for confirmation");
+  assert.equal(app.closeConfirmed, false);
+  assert.equal(app.screen, "race", "declining close exited the active race");
+
+  const baseProto = Object.getPrototypeOf(BigRacesApp.prototype);
+  const originalBaseClose = baseProto.close;
+  let superCloses = 0;
+  baseProto.close = async function stubBaseClose(options) {
+    superCloses++;
+    await this._preClose?.(options);
+    await this._onClose?.(options);
+    return this;
+  };
+  try {
+    foundry.applications.api.DialogV2.confirm = async () => {
+      for (const fn of player.handlers.results) {
+        fn({ raceId: player.activeRace.raceId, cars: [{ id: "car-player", finished: true }] });
+      }
+      return true;
+    };
+    await app.close({});
+    assert.equal(superCloses, 1, "close stopped working when the same race finished into results during confirm");
+
+    for (const fn of player.handlers.start) {
+      fn({ ...player.activeRace, raceId: "race-replacement", sessionId: "race-replacement" });
+    }
+    assert.equal(app.screen, "race");
+    assert.equal(app.runtime.currentRaceId, "race-replacement");
+    foundry.applications.api.DialogV2.confirm = async () => {
+      for (const fn of player.handlers.start) {
+        fn({ ...player.activeRace, raceId: "race-newer", sessionId: "race-newer" });
+      }
+      return true;
+    };
+    await app.close({});
+    assert.equal(superCloses, 1, "stale confirm closed a different replacement race");
+    assert.equal(app.screen, "race");
+    assert.equal(app.runtime.currentRaceId, "race-newer");
+  } finally {
+    baseProto.close = originalBaseClose;
+  }
+
+  app.shutdown(); host.destroy(); player.destroy(); game.user = beforeUser;
+  foundry.applications.api.DialogV2.confirm = async () => true;
 }
 
-console.log("session-regression-tests: ok (single host instance, F5 restore, leases, view lifecycle, obsolete launches, results dismissal, preferences, control sessions)");
+// Host early finish can publish current standings via DialogV2.wait instead of discarding the race.
+{
+  const { host, player } = setup();
+  const app = new BigRacesApp(host);
+  for (const fn of host.handlers.start) fn(host.activeRace);
+  const originalWait = foundry.applications.api.DialogV2.wait;
+  foundry.applications.api.DialogV2.wait = async () => "results";
+  try {
+    await BigRacesApp.DEFAULT_OPTIONS.actions["abandon-race"].call(app, { preventDefault() {} });
+  } finally {
+    if (originalWait === undefined) delete foundry.applications.api.DialogV2.wait;
+    else foundry.applications.api.DialogV2.wait = originalWait;
+  }
+  assert.equal(host.lobby.phase, "results", "early finish did not publish results");
+  assert.equal(player.lobby.phase, "results");
+  app.shutdown(); host.destroy(); player.destroy();
+}
+
+console.log("session-regression-tests: ok (single host instance, view lifecycle, obsolete launches, results dismissal, preferences, control sessions, close confirm, early results)");

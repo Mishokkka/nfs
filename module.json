@@ -11,7 +11,7 @@
   "compatibility": {
     "minimum": "13",
     "verified": "13.351",
-    "maximum": "14"
+    "maximum": "13"
   },
   "esmodules": [
     "scripts/main.js"

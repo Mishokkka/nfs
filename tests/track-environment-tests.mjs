@@ -188,8 +188,7 @@ for(const wide of [false,true]) {
   assert.ok(wide?sim.cars[0].surfaceSeverity<.01:sim.cars[0].surfaceSeverity>.3,
     'terrain contact used the nominal road width');
 }
-const original=new RaceSimulation({track,entries,laps:2});for(let i=0;i<700;i++)original.step();
-const restored=new RaceSimulation({track,entries,laps:2}).restoreCheckpoint(JSON.parse(JSON.stringify(original.exportCheckpoint())));
-for(let i=0;i<120;i++){original.step();restored.step();}
-assert.deepEqual(restored.exportCheckpoint(),original.exportCheckpoint(),"city F5 restore diverged");
-console.log(`track-environment-tests: ok (45 city seeds, ${layouts.size} layouts, min ${minimumBuildings} buildings, box contacts, paving replay, recovery)`);
+const simA=new RaceSimulation({track,entries,laps:2}), simB=new RaceSimulation({track,entries,laps:2});
+for(let i=0;i<820;i++){simA.step();simB.step();}
+assert.deepEqual(simB.snapshot(),simA.snapshot(),"city simulation was not deterministic");
+console.log(`track-environment-tests: ok (45 city seeds, ${layouts.size} layouts, min ${minimumBuildings} buildings, box contacts, paving replay)`);
