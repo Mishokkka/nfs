@@ -27,7 +27,7 @@ const {
   pointAtTrackProgress, pointAtPitProgress, grassWidthForSide, runoffSurfaceForSide, boundaryPoint, wallBoundaryPoint,
   nearestPitPoint, wallSegmentActiveRange, MAIN_TRACK_SCENERY_CLEARANCE, SCENERY_CLEARANCE
 } = trackApi;
-const { RaceSimulation, neutralInput, deriveCarPhysics } = physicsApi;
+const { RaceSimulation, neutralInput, deriveCarPhysics, PIT_WORDS } = physicsApi;
 const raceEntry = (id, options) => entry(cloneDefaultBuild, id, options);
 
 function forwardSpeed(car) {
@@ -911,7 +911,7 @@ function forwardSpeed(car) {
   assert.equal(simulation.completePitStop(car.id, "кристал", "attempt-1"), false);
   assert.equal(car.pitState, "service");
   assert.equal(simulation.completePitStop(car.id, "кристалл", "wrong-attempt"), false);
-  assert.equal(simulation.completePitStop(car.id, "кристалл", "attempt-1"), true);
+  assert.equal(simulation.completePitStop(car.id, "КРИСТАЛЛ", "attempt-1"), true);
   assert.equal(car.health, car.physics.maxHealth);
   assert.equal(car.charge, car.physics.maxCharge);
   assert.equal(car.heat, 0);
@@ -1403,7 +1403,7 @@ for (const scenario of [
     `countersteer retained or amplified the old rotation: ${state.angularVelocity}/${drift.yaw}`);
   assert.ok(Math.abs(state.slipAngle) < drift.slip * 0.58,
     `countersteer failed to reduce slip: ${state.slipAngle}/${drift.slip}`);
-  assert.ok(state.driftAmount < drift.amount * 0.45, "releasing Ctrl did not exit the drift state");
+  assert.ok(state.driftAmount < drift.amount * 0.45, "releasing drift key did not exit the drift state");
 }
 
 // Reclaiming a temporarily automated car starts a fresh client input sequence.
@@ -1459,6 +1459,124 @@ for (const scenario of [
   assert.ok(car.surfaceSeverity > 0.4, "test car did not enter the runoff surface");
   assert.ok(Math.abs(car.angularVelocity) < 1e-8,
     `surface transition injected yaw: ${car.angularVelocity}`);
+}
+
+// Pit dictionary contains only lowercase Cyrillic words and rejects English remnants.
+{
+  assert.ok(PIT_WORDS.length >= 45, `PIT_WORDS too small: ${PIT_WORDS.length}`);
+  assert.equal(new Set(PIT_WORDS).size, PIT_WORDS.length, "PIT_WORDS contains duplicate entries");
+  for (const word of PIT_WORDS) {
+    assert.match(word, /^[а-яё]+$/u, `pit word must be lowercase Russian: ${word}`);
+  }
+}
+
+// Neutral keepalive resets disconnect detection but not sustained AFK idle timers.
+{
+  const simulation = new RaceSimulation({
+    track: generateTrack("afk-keepalive", 2),
+    entries: [raceEntry("afk")],
+    laps: 3,
+    requiredPitStops: 1
+  });
+  skipCountdown(simulation);
+  const car = simulation.cars[0];
+  for (let tick = 0; tick < 60 * 13; tick += 1) {
+    if (tick % 6 === 0) simulation.setInput(car.id, neutralInput());
+    simulation.step(1 / 60);
+  }
+  assert.equal(car.temporaryAutopilot, true, "sustained idle with keepalive never triggered autopilot");
+  simulation.setInput(car.id, neutralInput());
+  assert.equal(car.temporaryAutopilot, true, "passive keepalive cancelled AFK autopilot");
+  simulation.setInput(car.id, { ...neutralInput(), throttle: 1 });
+  assert.equal(car.temporaryAutopilot, false, "active driver input did not reclaim control");
+
+  Object.assign(car, {
+    pitState: "service", pitWord: "кристалл", pitAttemptId: "afk-pit-1", pitServiceTimer: 0.1
+  });
+  simulation.setInput(car.id, neutralInput());
+  for (let tick = 0; tick < 60 * 21; tick += 1) {
+    if (tick % 6 === 0) simulation.setInput(car.id, neutralInput());
+    simulation.step(1 / 60);
+  }
+  assert.equal(car.temporaryAutopilot, true, "idle human in pit blocked the box forever despite keepalives");
+  assert.equal(car.pitState, "exit");
+}
+
+// Post-finish countdown starts after the first finisher and caps down to 12s once
+// only bots remain, guaranteeing the race finishes cleanly.
+{
+  const track = generateTrack("post-finish-countdown", 2);
+  const simulation = new RaceSimulation({
+    track,
+    entries: [
+      raceEntry("human-winner"),
+      raceEntry("human-tail"),
+      raceEntry("bot-tail", { bot: true, skill: 1, seed: "bot-tail" })
+    ],
+    laps: 1,
+    requiredPitStops: 0
+  });
+  skipCountdown(simulation);
+  const [winner, humanTail] = simulation.cars;
+  const finishGate = pointAtTrackProgress(track, 0.995);
+  Object.assign(winner, {
+    startedLap: true, nextSector: track.sectors.length, startGateArmed: true,
+    x: finishGate.x, y: finishGate.y, angle: Math.atan2(finishGate.ty, finishGate.tx),
+    vx: finishGate.tx * 300, vy: finishGate.ty * 300, trackIndex: track.samples.length - 2
+  });
+  Object.assign(humanTail, { x: sampleTrack(track, 50).x, y: sampleTrack(track, 50).y, vx: 0, vy: 0, trackIndex: 50 });
+  for (let tick = 0; tick < 30 && !winner.finished; tick += 1) simulation.step(1 / 60);
+  assert.equal(winner.finished, true);
+  assert.equal(simulation.finished, false);
+  assert.ok(simulation.finishCountdown > 28 && simulation.finishCountdown <= 30,
+    `unexpected initial countdown with active human: ${simulation.finishCountdown}`);
+  simulation.handToBot(humanTail.id, 1);
+  simulation.step(1 / 60);
+  assert.ok(simulation.finishCountdown <= 12,
+    `countdown did not shorten to bots-only window: ${simulation.finishCountdown}`);
+  for (let tick = 0; tick < 60 * 13 && !simulation.finished; tick += 1) simulation.step(1 / 60);
+  assert.equal(simulation.finished, true, "post-finish countdown did not close the race");
+}
+
+// Wide runoffs and sideways drift angles within forward-moving sector gates still count,
+// while skipping sectors triggers the HUD missedSector warning on crossing start.
+{
+  const track = generateTrack("sector-runoff-gate", 3);
+  const simulation = new RaceSimulation({ track, entries: [raceEntry("gate-driver")], laps: 2, requiredPitStops: 0 });
+  skipCountdown(simulation);
+  const car = simulation.cars[0];
+  car.startedLap = true;
+  car.nextSector = 1;
+  const gate = sampleTrack(track, track.sectors[1].sampleIndex);
+  const leftWide = Number(gate.grassWidthLeft) || 0;
+  const rightWide = Number(gate.grassWidthRight) || 0;
+  const side = leftWide >= rightWide ? 1 : -1;
+  const runoff = Math.max(leftWide, rightWide, Number(gate.grassWidth) || 0);
+  const lateralOffset = (Number(gate.roadWidth) || track.width) * 0.5 + runoff * 0.85;
+  Object.assign(car, {
+    x: gate.x + gate.nx * side * lateralOffset,
+    y: gate.y + gate.ny * side * lateralOffset,
+    angle: Math.atan2(gate.ty, gate.tx) + Math.PI * 0.72,
+    vx: gate.tx * 120,
+    vy: gate.ty * 120
+  });
+  simulation.setInput(car.id, { ...neutralInput(), throttle: 1 });
+  simulation.step(1 / 60);
+  assert.equal(car.nextSector, 2, "wide-runoff or sideways sector crossing was missed");
+
+  car.nextSector = 1;
+  const startGate = sampleTrack(track, 0);
+  Object.assign(car, {
+    startGateArmed: true,
+    x: startGate.x,
+    y: startGate.y,
+    angle: Math.atan2(startGate.ty, startGate.tx),
+    vx: startGate.tx * 160,
+    vy: startGate.ty * 160
+  });
+  simulation.step(1 / 60);
+  assert.equal(car.lap, 0);
+  assert.equal(simulation.snapshot().cars[0].missedSector, true, "crossing start without sectors did not set HUD warning");
 }
 
 console.log("core-tests: ok");

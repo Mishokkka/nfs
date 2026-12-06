@@ -141,14 +141,4 @@
     top: 178px;
     width: calc(100% - 24px);
   }
-  .nfs-hud--race {
-    grid-template-columns: repeat(2,65px);
-  }
-  .nfs-hud--timing {
-    top: 104px;
-    grid-template-columns: repeat(2,65px);
-  }
-  .nfs-hud--vehicle {
-    width: 128px;
-  }
 }

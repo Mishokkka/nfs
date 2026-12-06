@@ -4,12 +4,33 @@ import { MODULE_ID } from "../constants.js";
 import { GarageController } from "./garage-controller.js";
 import { LobbyController } from "./lobby-controller.js";
 import { RaceRuntime } from "./race-runtime.js";
-import { ScreenStateMachine, formatTime } from "./app-helpers.js";
+import { APP_SCREENS, formatTime } from "./app-helpers.js";
 import { TooltipController } from "./tooltip-controller.js";
 import { ViewState } from "./view-state.js";
 import { playUiClick } from "./sound-manager.js";
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
+
+const APP_ACTIONS = Object.freeze([
+  "show-garage",
+  "show-lobby",
+  "save-build",
+  "practice",
+  "create-lobby",
+  "join-lobby",
+  "leave-lobby",
+  "close-lobby",
+  "recover-host",
+  "start-race",
+  "resume-race",
+  "camera-overview",
+  "camera-chase",
+  "toggle-minimap",
+  "copy-performance-report",
+  "resume-driving",
+  "abandon-race",
+  "results-lobby"
+]);
 
 export class BigRacesApp extends HandlebarsApplicationMixin(ApplicationV2) {
   static DEFAULT_OPTIONS = {
@@ -22,7 +43,12 @@ export class BigRacesApp extends HandlebarsApplicationMixin(ApplicationV2) {
       resizable: true,
       minimizable: true
     },
-    position: { width: 1040, height: 720 }
+    position: { width: 1040, height: 720 },
+    actions: Object.fromEntries(APP_ACTIONS.map((action) => [action, function onAppAction(event) {
+      event?.preventDefault?.();
+      playUiClick();
+      return this.#runAction(action);
+    }]))
   };
 
   static PARTS = {
@@ -32,7 +58,7 @@ export class BigRacesApp extends HandlebarsApplicationMixin(ApplicationV2) {
   constructor(network, options = {}) {
     super(options);
     this.network = network;
-    this.screenStateMachine = new ScreenStateMachine("garage");
+    this._screen = "garage";
     this.garage = new GarageController({ network });
     this.lobby = new LobbyController({ network });
     this.results = null;
@@ -51,14 +77,14 @@ export class BigRacesApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.tooltips = new TooltipController();
     this.runtime = new RaceRuntime({
       network,
-      isRaceActive: () => this.screenStateMachine.is("race"),
+      isRaceActive: () => this.screen === "race",
       onFinished: (results) => this.#showResults(results)
     });
     this.#bindNetwork();
   }
 
   get screen() {
-    return this.screenStateMachine.current;
+    return this._screen;
   }
 
   _replaceHTML(result, content, options) {
@@ -68,24 +94,25 @@ export class BigRacesApp extends HandlebarsApplicationMixin(ApplicationV2) {
     return super._replaceHTML(result, content, options);
   }
 
-  #setScreen(screen, options = {}) {
-    const previous = this.screen;
-    const changed = this.screenStateMachine.transition(screen, options);
-    if (changed && previous !== this.screen) this.viewGeneration++;
-    return changed;
+  #setScreen(screen) {
+    if (!APP_SCREENS.includes(screen)) throw new Error(`Unknown racing screen: ${screen}`);
+    if (this._screen === screen) return false;
+    this._screen = screen;
+    this.viewGeneration++;
+    return true;
   }
 
   #bindNetwork() {
     this.networkUnsubscribers.push(
       this.network.on("lobby", (lobby) => {
-        if (this.screenStateMachine.is("race") || this.screenStateMachine.is("results")) return;
+        if (this.screen === "race" || this.screen === "results") return;
         const participates = Boolean(lobby?.participants?.[game.user.id]);
-        if (!lobby && this.screenStateMachine.is("lobby")) this.#setScreen("garage");
+        if (!lobby && this.screen === "lobby") this.#setScreen("garage");
         else if (lobby && this.joinPending && participates) {
           this.joinPending = false;
           this.#setScreen("lobby");
         }
-        if (!this.closing && this.rendered && (this.screenStateMachine.is("lobby") || !lobby)) this.render({ force: true });
+        if (!this.closing && this.rendered && (this.screen === "lobby" || !lobby)) this.render({ force: true });
       }),
       this.network.on("start", (race) => this.#startMultiplayerRace(race)),
       this.network.on("raceState", (state) => this.#restoreRaceState(state)),
@@ -99,11 +126,11 @@ export class BigRacesApp extends HandlebarsApplicationMixin(ApplicationV2) {
       this.network.on("results", (results) => { if (this.#ownsNetworkRuntime()) this.#showResults(results); }),
       this.network.on("hostStatus", ({ offline }) => {
         this.hostOffline = offline;
-        if (this.#ownsNetworkRuntime() || this.screenStateMachine.is("lobby")) {
+        if (this.#ownsNetworkRuntime() || this.screen === "lobby") {
           if (offline) ui.notifications.warn("Связь с ведущим потеряна. Дождитесь его возвращения; если заезд не восстановится, ГМ может сбросить его в лобби.");
           else ui.notifications.info("Связь с ведущим Больших Гонок восстановлена.");
         }
-        if (this.screenStateMachine.is("lobby") && this.rendered) this.render({ force: true });
+        if (this.screen === "lobby" && this.rendered) this.render({ force: true });
       }),
       this.network.on("stop", () => {
         if (this.runtime.practice || !this.viewingNetworkRace) return;
@@ -141,10 +168,10 @@ export class BigRacesApp extends HandlebarsApplicationMixin(ApplicationV2) {
       screenName: this.screen,
       viewScope: this.screen === "lobby" ? this.network.lobby?.id ?? "empty"
         : this.screen === "race" ? this.runtime.currentRaceId ?? "empty" : this.screen,
-      isGarage: this.screenStateMachine.is("garage"),
-      isLobby: this.screenStateMachine.is("lobby"),
-      isRace: this.screenStateMachine.is("race"),
-      isResults: this.screenStateMachine.is("results"),
+      isGarage: this.screen === "garage",
+      isLobby: this.screen === "lobby",
+      isRace: this.screen === "race",
+      isResults: this.screen === "results",
       ...this.garage.getContext(),
       ...this.lobby.getContext(this.hostOffline),
       ...this.runtime.getContext(),
@@ -165,19 +192,24 @@ export class BigRacesApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.renderAbortController?.abort();
     this.renderAbortController = new AbortController();
     const signal = this.renderAbortController.signal;
-    root.addEventListener("click", this.#onRootClick, { signal });
     this.tooltips.mount(root);
     this.garage.bind(root, signal);
     this.lobby.bind(root, signal);
-    if (this.screenStateMachine.is("race")) this.runtime.mount(root);
+    if (this.screen === "race") this.runtime.mount(root);
     this.viewState.restore(root);
   }
 
   async close(options = {}) {
-    if (this.screenStateMachine.is("race") && !this.runtime.practice && this.network.isHost && !this.closeConfirmed) {
-      const confirmed = await this.#confirmStopRace();
-      if (!confirmed) return this;
-      this.closeConfirmed = true;
+    if (this.screen === "race" && !this.runtime.practice && !this.closeConfirmed) {
+      if (this.network.isHost) {
+        const confirmed = await this.#confirmStopRace();
+        if (!confirmed) return this;
+        this.closeConfirmed = true;
+      } else if (this.runtime.localCarId) {
+        const confirmed = await this.#confirmPlayerClose();
+        if (!confirmed) return this;
+        this.closeConfirmed = true;
+      }
     }
     return super.close(options);
   }
@@ -186,10 +218,9 @@ export class BigRacesApp extends HandlebarsApplicationMixin(ApplicationV2) {
     // stopRace synchronously broadcasts stop/lobby events. Mark closing before
     // them, or those handlers queue a forced render behind Foundry's close.
     this.closing = true;
-    this.network.cancelRecovery();
     this.viewGeneration++;
     if (!this.runtime.practice) this.#dismissRaceView();
-    if (this.screenStateMachine.is("race") && !this.runtime.practice) {
+    if (this.screen === "race" && !this.runtime.practice) {
       if (this.network.isHost) this.network.stopRace();
       else if (this.runtime.localCarId) this.runtime.sendNeutralInput();
     }
@@ -202,14 +233,13 @@ export class BigRacesApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
   async _onClose(options) {
     this.runtime.stop();
-    this.#setScreen(this.network.lobby ? "lobby" : "garage", { force: true });
+    this.#setScreen(this.network.lobby ? "lobby" : "garage");
     await super._onClose(options);
     this.closing = false;
     this.closeConfirmed = false;
   }
 
   shutdown() {
-    this.network.cancelRecovery();
     this.viewGeneration++;
     this.renderAbortController?.abort();
     this.tooltips.destroy({ removeElement: true });
@@ -217,16 +247,14 @@ export class BigRacesApp extends HandlebarsApplicationMixin(ApplicationV2) {
     for (const unsubscribe of this.networkUnsubscribers.splice(0)) unsubscribe();
   }
 
-  #onRootClick = (event) => {
-    const button = event.target?.closest?.("[data-action]");
-    if (!button || !this.element?.contains(button)) return;
-    event.preventDefault();
-    playUiClick();
-    void this.#onAction(button.dataset.action).catch(error => {
+  async #runAction(action) {
+    try {
+      await this.#onAction(action);
+    } catch (error) {
       console.error("FBL Need for Speed | действие интерфейса не выполнено", error);
       ui.notifications.error("Не удалось выполнить действие. Подробности записаны в консоль Foundry.");
-    });
-  };
+    }
+  }
 
   async #saveForLaunch() {
     const request = ++this.launchRequest, view = this.viewGeneration;
@@ -241,13 +269,13 @@ export class BigRacesApp extends HandlebarsApplicationMixin(ApplicationV2) {
   async #onAction(action) {
     switch (action) {
       case "show-garage":
-        if (this.screenStateMachine.is("race")) return;
+        if (this.screen === "race") return;
         this.#dismissRaceView();
         this.#setScreen("garage");
         this.render({ force: true });
         break;
       case "show-lobby":
-        if (this.screenStateMachine.is("race")) return;
+        if (this.screen === "race") return;
         this.#dismissRaceView();
         this.garage.readFromForm(this.element);
         this.#setScreen("lobby");
@@ -337,7 +365,6 @@ export class BigRacesApp extends HandlebarsApplicationMixin(ApplicationV2) {
   }
 
   #startPractice(build = this.garage.build) {
-    this.network.cancelRecovery();
     this.viewingNetworkRace = false;
     this.resumeRequested = false;
     const { config, entries } = this.lobby.createPractice(build);
@@ -381,7 +408,7 @@ export class BigRacesApp extends HandlebarsApplicationMixin(ApplicationV2) {
       return;
     }
     if (race.phase !== "race") return;
-    if (this.screenStateMachine.is("race") && this.runtime.currentRaceId === race.raceId) {
+    if (this.screen === "race" && this.runtime.currentRaceId === race.raceId) {
       this.runtime.restoreSnapshot(snapshot);
       return;
     }
@@ -393,7 +420,6 @@ export class BigRacesApp extends HandlebarsApplicationMixin(ApplicationV2) {
       practice: false,
       raceId: race.raceId,
       initialSnapshot: snapshot,
-      checkpoint: this.network.isHost ? this.network.takeRecoveryCheckpoint(race.raceId) : null,
       assignedCarId: race.controlAssignments?.[String(game.user.id)] ?? null
     });
     this.results = null;
@@ -416,7 +442,12 @@ export class BigRacesApp extends HandlebarsApplicationMixin(ApplicationV2) {
       return;
     }
     if (this.network.isHost) {
-      if (await this.#confirmStopRace()) this.network.stopRace();
+      const choice = await this.#confirmStopRace({ allowResults: true });
+      if (choice === "results") {
+        if (!this.runtime.finishEarly()) this.network.stopRace();
+      } else if (choice === "reset") {
+        this.network.stopRace();
+      }
       return;
     }
     const raceId = this.runtime.currentRaceId;
@@ -439,13 +470,26 @@ export class BigRacesApp extends HandlebarsApplicationMixin(ApplicationV2) {
     ui.notifications.info(wasDriver ? "Вы покинули заезд. Болид передан автоматону." : "Наблюдение завершено.");
   }
 
-  async #confirmStopRace() {
+  async #confirmStopRace({ allowResults = false } = {}) {
     const raceId = this.runtime.currentRaceId;
     const carId = this.runtime.localCarId;
     const DialogV2 = foundry.applications.api.DialogV2;
-    let confirmed;
-    if (DialogV2?.confirm) {
-      confirmed = await DialogV2.confirm({
+    let choice = null;
+    if (allowResults && this.runtime.currentSimulationSnapshot && DialogV2?.wait) {
+      const action = await DialogV2.wait({
+        window: { title: "Завершить общий заезд?" },
+        content: "<p>Вы можете подвести итоги по текущим позициям участников или полностью сбросить заезд в лобби.</p>",
+        buttons: [
+          { action: "results", label: "Завершить с результатами", icon: "fas fa-trophy" },
+          { action: "reset", label: "Сбросить в лобби", icon: "fas fa-rotate-left" },
+          { action: "cancel", label: "Остаться", icon: "fas fa-xmark", default: true }
+        ],
+        rejectClose: false,
+        modal: true
+      });
+      if (action === "results" || action === "reset") choice = action;
+    } else if (DialogV2?.confirm) {
+      const confirmed = await DialogV2.confirm({
         window: { title: "Завершить общий заезд?" },
         content: "<p>Гонка завершится для всех участников. Результаты текущего заезда не будут сохранены.</p>",
         yes: { label: "Завершить", icon: "fas fa-flag" },
@@ -453,8 +497,33 @@ export class BigRacesApp extends HandlebarsApplicationMixin(ApplicationV2) {
         rejectClose: false,
         modal: true
       });
-    } else confirmed = window.confirm("Завершить общий заезд для всех участников?");
-    return Boolean(confirmed && !this.runtime.practice && this.network.isHost
+      if (confirmed) choice = "reset";
+    } else if (window.confirm("Завершить общий заезд для всех участников?")) {
+      choice = "reset";
+    }
+    const stillSameRuntime = !this.runtime.practice && this.network.isHost
+      && this.runtime.currentRaceId === raceId && this.runtime.localCarId === carId;
+    return stillSameRuntime ? choice : null;
+  }
+
+  async #confirmPlayerClose() {
+    const raceId = this.runtime.currentRaceId;
+    const carId = this.runtime.localCarId;
+    const DialogV2 = foundry.applications.api.DialogV2;
+    let confirmed;
+    if (DialogV2?.confirm) {
+      confirmed = await DialogV2.confirm({
+        window: { title: "Скрыть окно гонки?" },
+        content: "<p>Вы участвуете в активном заезде. Закрытие окна остановит ваше ручное управление, пока вы не вернётесь через вкладку «Заезд». Чтобы временно убрать окно, используйте сворачивание.</p>",
+        yes: { label: "Закрыть окно", icon: "fas fa-xmark" },
+        no: { label: "Остаться в гонке", icon: "fas fa-flag-checkered" },
+        rejectClose: false,
+        modal: true
+      });
+    } else {
+      confirmed = window.confirm("Вы участвуете в активном заезде. Закрыть окно гонки? Чтобы не терять управление, лучше свернуть окно.");
+    }
+    return Boolean(confirmed && !this.runtime.practice && !this.network.isHost
       && this.runtime.currentRaceId === raceId && this.runtime.localCarId === carId);
   }
 }

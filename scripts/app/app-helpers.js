@@ -2,33 +2,6 @@
 
 export const APP_SCREENS = Object.freeze(["garage", "lobby", "race", "results"]);
 
-const TRANSITIONS = Object.freeze({
-  garage: new Set(["garage", "lobby", "race", "results"]),
-  lobby: new Set(["garage", "lobby", "race", "results"]),
-  race: new Set(["garage", "lobby", "race", "results"]),
-  results: new Set(["garage", "lobby", "race", "results"])
-});
-
-export class ScreenStateMachine {
-  constructor(initial = "garage") {
-    this.current = APP_SCREENS.includes(initial) ? initial : "garage";
-  }
-
-  transition(next, { force = false } = {}) {
-    if (!APP_SCREENS.includes(next)) throw new Error(`Unknown racing screen: ${next}`);
-    if (!force && !TRANSITIONS[this.current]?.has(next)) {
-      console.warn(`FBL Need for Speed | rejected screen transition ${this.current} -> ${next}`);
-      return false;
-    }
-    this.current = next;
-    return true;
-  }
-
-  is(screen) {
-    return this.current === screen;
-  }
-}
-
 export const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
 function compactOptionName(value, maxLength = 24) {
@@ -39,8 +12,7 @@ function compactOptionName(value, maxLength = 24) {
     ["Универсал Аллантре", "Универсал"],
     ["Самозатягивающаяся", "Самозатяг."],
     ["Дополнительное", "Доп."],
-    ["Специального", "спец."],
-    ["Кристаллический конденсатор", "Крист. конденсатор"]
+    ["Специального", "спец."]
   ];
   let text = String(value ?? "");
   for (const [from, to] of replacements) text = text.replace(from, to);

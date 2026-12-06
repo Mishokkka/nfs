@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const packagePath = path.join(root, "package.json");
-const modulePath = path.join(root, "module-source.json");
+const modulePath = path.join(root, "module.json");
 const constantsPath = path.join(root, "scripts/constants.js");
 const readmePath = path.join(root, "README.md");
 

@@ -1,5 +1,7 @@
 // @ts-check
 
+import { normalizePitWord } from "../physics.js";
+
 const PIT_CONFIRMATION_TIMEOUT_MS = 2500;
 
 export class PitUi {
@@ -97,8 +99,8 @@ export class PitUi {
     const input = event.currentTarget;
     if (!(input instanceof HTMLInputElement)) return;
     const word = this.elements?.word?.textContent ?? "";
-    const value = input.value.normalize("NFC");
-    const target = word.normalize("NFC");
+    const value = normalizePitWord(input.value);
+    const target = normalizePitWord(word);
     if (!target.startsWith(value)) {
       this.typingErrors += 1;
       input.value = "";

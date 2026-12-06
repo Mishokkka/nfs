@@ -31,20 +31,17 @@ for (const file of expected) assert.ok(fs.existsSync(path.join(appDir, file)), `
 assert.ok(fs.readFileSync(path.join(root, "scripts/app.js"), "utf8").split("\n").length < 10, "compatibility app entrypoint grew again");
 const raceInputText = fs.readFileSync(path.join(appDir, "race-input.js"), "utf8");
 assert.match(raceInputText, /AbortController/);
-assert.match(raceInputText, /ControlLeft/);
-assert.match(raceInputText, /drift:/);
+assert.doesNotMatch(raceInputText, /ControlLeft|ControlRight/, "Ctrl keybind risks closing the browser tab via Ctrl+W");
+assert.match(raceInputText, /KeyE/);
+assert.match(raceInputText, /drift:\s*this\.keys\.has\("Space"\)/);
+assert.match(raceInputText, /boost:\s*this\.keys\.has\("ShiftLeft"\)/);
 const racingAppText = fs.readFileSync(path.join(appDir, "racing-app.js"), "utf8");
-assert.match(racingAppText, /ScreenStateMachine/);
+assert.doesNotMatch(racingAppText, /ScreenStateMachine|#onRootClick/);
 assert.doesNotMatch(racingAppText, /this\.state\s*=/, "ApplicationV2.state is getter-only in Foundry v13");
 
 const appHelpersUrl = pathToFileURL(path.join(appDir, "app-helpers.js"));
-const { ScreenStateMachine, formatTime } = await import(appHelpersUrl.href);
-const state = new ScreenStateMachine();
-assert.equal(state.current, "garage");
-assert.equal(state.transition("lobby"), true);
-assert.equal(state.transition("race"), true);
-assert.equal(state.transition("results"), true);
-assert.throws(() => state.transition("unknown"));
+const { APP_SCREENS, formatTime } = await import(appHelpersUrl.href);
+assert.deepEqual(APP_SCREENS, ["garage", "lobby", "race", "results"]);
 assert.equal(formatTime(59.999), "1:00.00", "centisecond rounding must carry into the next minute");
 assert.equal(formatTime(3599.999), "60:00.00", "minute carry must remain valid for long races");
 assert.equal(formatTime(-0.01), "0:00.00", "negative transient timestamps must clamp to zero");
@@ -81,7 +78,7 @@ assert.match(templateText, /data-physics-preview/);
 assert.match(templateText, /data-nfs-tooltip/);
 assert.doesNotMatch(templateText, /data-tooltip=/, "Foundry and module tooltips must not share the same trigger attribute");
 assert.match(templateText, /data-action="copy-performance-report"/);
-assert.match(templateText, /data-hud-pits>0 \/ \{\{requiredPitStops\}\}/);
+assert.doesNotMatch(templateText, /data-hud-pits|class="nfs-hud/, "dead DOM HUD markup must remain removed");
 assert.match(templateText, /data-driver-points-status role="status" aria-live="polite"/);
 assert.match(templateText, /data-race-focus role="button" tabindex="-1" aria-hidden="true"/,
   "the initially hidden focus notice must not enter the accessibility tree or tab order");
@@ -126,11 +123,15 @@ globalThis.Hooks = {
 };
 const network = {
   lobby: null, participant: null, isHost: false,
-  on: () => () => {}, requestState() {}, cancelRecovery() {}
+  on: () => () => {}, requestState() {}
 };
 const racingAppUrl = pathToFileURL(path.join(appDir, "racing-app.js"));
 racingAppUrl.searchParams.set("smoke", String(Date.now()));
 const { BigRacesApp } = await import(racingAppUrl.href);
+for (const [, action] of templateText.matchAll(/data-action="([^"]+)"/g)) {
+  assert.equal(typeof BigRacesApp.DEFAULT_OPTIONS.actions?.[action], "function",
+    `ApplicationV2 DEFAULT_OPTIONS.actions is missing handler for ${action}`);
+}
 const app = new BigRacesApp(network);
 assert.equal(app.screen, "garage");
 app.runtime.start({

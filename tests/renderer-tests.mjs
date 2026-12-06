@@ -222,7 +222,7 @@ for (const [cssWidth, cssHeight, dpr] of [[300, 150, 1], [600, 300, .5]]) {
   assert.match(hudSource, /domWrites: 0/);
   assert.doesNotMatch(hudSource, /requestIdleCallback/);
   assert.doesNotMatch(hudSource, /textContent\s*=/);
-  assert.match(raceCss, /nfs-race-stage\.nfs-canvas-hud/);
+  assert.doesNotMatch(raceCss, /\.nfs-hud\b|\.nfs-canvas-hud\b/);
   assert.match(raceCss, /contain: layout paint style/);
   assert.doesNotMatch(raceCss, /animation: nfs-heat-pulse/);
   assert.doesNotMatch(raceCss, /transition: width 100ms/);
@@ -740,6 +740,35 @@ for (const localCarId of ["target", null]) {
   assert.ok(texts.some(t=>t[0]==='КМ/Ч · ФОРСАЖ'),'short-window HUD hid active boost');
   hud.resize(360,300,1); assert.equal(hud.staticBuilds,2);
   hud.destroy(); hud.destroy(); assert.equal(plate.width*plate.height,1);
+}
+
+// RaceRenderer renders post-finish countdown banner and missed-sector warning in HUD.
+{
+  const canvas = makeCanvas();
+  const drawnTexts = [];
+  const baseContext = makeContext();
+  baseContext.fillText = (...args) => drawnTexts.push(String(args[0] ?? ""));
+  canvas.getContext = () => baseContext;
+  canvas.getBoundingClientRect = () => ({ width: 1040, height: 646 });
+  const renderer = new RaceRenderer(canvas, track, { localCarId: "driver", enableLocalPrediction: false });
+  const { buildRaceCarMeta } = await import("../scripts/physics.js");
+  const { cloneDefaultBuild } = await import("../scripts/catalog.js");
+  const meta = buildRaceCarMeta({ id: "driver", name: "Driver", build: cloneDefaultBuild() });
+  const car = {
+    ...meta, x: track.start.x, y: track.start.y, angle: 0, vx: 100, vy: 0,
+    place: 1, lap: 0, progress: 0, health: meta.maxHealth, charge: meta.maxCharge, heat: 0,
+    pitState: "track", missedSector: true
+  };
+  const snapshot = {
+    cars: [car], tick: 10, simulationTime: 10, time: 10, countdown: 0,
+    started: true, finished: false, finishCountdown: 14.2, laps: 3, requiredPitStops: 0, finishOrder: []
+  };
+  renderer.setSimulationFrame(snapshot, snapshot, 0);
+  renderer.render(performance.now() + 200);
+  assert.ok(drawnTexts.some((text) => text === "ФИНИШ ЧЕРЕЗ 15 С"), "post-finish countdown text missing from HUD");
+  assert.ok(drawnTexts.some((text) => text === "Сектор не засчитан — пройдите круг полностью"),
+    "missed sector warning text missing from HUD");
+  renderer.destroy();
 }
 
 console.log("renderer-tests: ok");

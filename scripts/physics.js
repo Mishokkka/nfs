@@ -1,4 +1,4 @@
-import { PHYSICS_HZ, CAR_COLORS, INPUT_TIMEOUT_SECONDS, SURFACE_TYPES } from "./constants.js";
+import { PHYSICS_HZ, CAR_COLORS, INPUT_TIMEOUT_SECONDS } from "./constants.js";
 import { sceneryContact } from "./scenery-geometry.js";
 import { resolveBuild } from "./catalog.js";
 import {
@@ -11,7 +11,6 @@ import {
   wallSegmentActiveRange,
   wallBoundaryPoint,
   WALL_COLLISION_ALPHA,
-  RUNOFF_SURFACES,
   roadWidthAt
 } from "./track.js";
 import { computeBotInput, shouldBotPit } from "./physics/bot-controller.js";
@@ -20,12 +19,6 @@ import { advanceCarMotion, terrainModifiers, applyTerrainForces } from "./physic
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const dot = (ax, ay, bx, by) => ax * bx + ay * by;
 const cross = (ax, ay, bx, by) => ax * by - ay * bx;
-const CHECKPOINT_STATIC_FIELDS = new Set(["id", "userId", "name", "driverName", "build", "resolved", "physics", "prediction", "appearance", "color", "rng", "routeContext"]);
-const CHECKPOINT_NULLABLE_STRINGS = new Set(["pitWord", "pitAttemptId"]);
-const checkpointRoute = route => route == null ? null : Object.fromEntries(["mainNearest", "pitNearest"].map(key => [key,
-  route[key] == null ? null : { index: route[key].index, progress: route[key].progress,
-    signedDistance: route[key].signedDistance, point: { ...route[key].point } }]));
-const CHECKPOINT_POINT_KEYS = "x y tx ty nx ny cumulative roadWidth grassWidth grassWidthLeft grassWidthRight surfaceLeft surfaceRight wallLeftAlpha wallRightAlpha wallLeftX wallLeftY wallRightX wallRightY mainProgressUnwrapped".split(" ");
 
 /** Attach immutable per-race presentation/prediction data only where needed.
  * Worker frames reuse a single metadata message instead of cloning it at 30 Hz. */
@@ -40,27 +33,6 @@ function copyCarMetadata(row, car) {
   row.heatWarning = Boolean(car.resolved.traits.heatWarning);
   row.pitStopsRequired = car.pitStopsRequired;
   return row;
-}
-
-function validCheckpointRoute(route, track) {
-  if (route === null) return true;
-  if (!route?.mainNearest) return false;
-  return [[route.mainNearest, track.samples.length], [route.pitNearest, track.pit.samples.length]].every(([nearest, size]) =>
-    nearest === null || (Number.isInteger(nearest.index) && nearest.index >= 0 && nearest.index < size
-      && [nearest.progress, nearest.signedDistance].every(value => Number.isFinite(value) && Math.abs(value) <= 1e9)
-      && nearest.point && Object.keys(nearest.point).length === CHECKPOINT_POINT_KEYS.length
-      && CHECKPOINT_POINT_KEYS.every(key => key.startsWith("surface") ? RUNOFF_SURFACES.includes(nearest.point[key])
-        : (key === "mainProgressUnwrapped" && nearest.point[key] === null) || (Number.isFinite(nearest.point[key]) && Math.abs(nearest.point[key]) <= 1e9))));
-}
-
-function validCheckpointValue(key, value, initial) {
-  if (key === "currentInput") return value && typeof value === "object"
-    && JSON.stringify(sanitizeInput(value)) === JSON.stringify(value);
-  if (CHECKPOINT_NULLABLE_STRINGS.has(key)) return value === null || (typeof value === "string" && value.length <= 80);
-  if (key === "lastInputSequence") return Number.isSafeInteger(value) && value >= -1;
-  if (initial === null) return value === null || (Number.isFinite(value) && Math.abs(value) <= 1e9);
-  if (typeof initial === "number") return Number.isFinite(value) && Math.abs(value) <= 1e9;
-  return typeof value === typeof initial && (typeof value !== "string" || value.length <= 80);
 }
 
 function closestPointOnSegment(point, start, end) {
@@ -160,12 +132,28 @@ function velocityAtPoint(car, x, y) {
 const GLOBAL_SPEED_SCALE = 1.25;
 const GLOBAL_ACCELERATION_SCALE = 0.68;
 const GLOBAL_BRAKING_SCALE = 0.42;
+const FINISH_COUNTDOWN_SECONDS = 30;
+const FINISH_COUNTDOWN_BOTS_ONLY_SECONDS = 12;
+const AFK_TRACK_SECONDS = 12;
+const AFK_PIT_SECONDS = 20;
 
-const PIT_WORDS = Object.freeze([
+export function normalizePitWord(value) {
+  return String(value ?? "").normalize("NFC").toLocaleLowerCase("ru");
+}
+
+function isActiveInput(input) {
+  return Boolean(input && (input.throttle !== 0 || input.steer !== 0
+    || input.brake || input.reverse || input.boost || input.ram || input.drift));
+}
+
+export const PIT_WORDS = Object.freeze([
   "кристалл", "болид", "вираж", "скорость", "поршень", "шестерня", "искрение", "гонщик",
-  "питстоп", "разряд", "трасса", "Аллантре", "турбина", "механик", "форсаж", "сцепление",
-  "crystal", "racing", "throttle", "piston", "gearbox", "velocity", "pitstop", "overdrive",
-  "engine", "circuit", "driver", "traction", "coolant", "turbine", "chassis", "resonance"
+  "питстоп", "разряд", "трасса", "аллантре", "турбина", "механик", "форсаж", "сцепление",
+  "резонанс", "маховик", "редуктор", "тормоз", "радиатор", "колесо", "шпилька", "шикана",
+  "асфальт", "обочина", "финиш", "старт", "шлем", "очки", "кокпит", "латунь",
+  "оправа", "перегрев", "конденсатор", "подшипник", "амортизатор", "обтекатель", "кардан", "клапан",
+  "рычаг", "масло", "пыль", "гравий", "песок", "брусчатка", "соперник", "обгон",
+  "таран", "автоматон"
 ]);
 
 /** Map normalized part/driver ratings to shared world-unit physics parameters.
@@ -286,9 +274,11 @@ export class RaceSimulation {
     this.started = false;
     this.countdown = 3.4;
     this.finished = false;
+    this.finishCountdown = null;
     this.finishOrder = [];
     this.tick = 0;
     this.cars = entries.map((entry, index) => this.#createCar(entry, index));
+    this.hasHumanEntries = this.cars.some((car) => !car.isBot);
   }
 
   #createCar(entry, index) {
@@ -350,9 +340,11 @@ export class RaceSimulation {
       cleanLap: true,
       currentInput: neutralInput(),
       inputAge: 0,
+      idleAge: 0,
       lastInputSequence: 0,
       temporaryAutopilot: false,
       abandoned: false,
+      missedSectorTimer: 0,
       rng: seededRng(entry.botSeed ?? `${this.track.seed}:${entry.id}:${index}`),
       cornerAccumulator: 0,
       lastSteer: 0,
@@ -401,10 +393,14 @@ export class RaceSimulation {
     const nextSequence = sequence == null ? car.lastInputSequence + 1 : Math.max(0, Math.floor(Number(sequence) || 0));
     if (nextSequence < car.lastInputSequence) return;
     car.lastInputSequence = nextSequence;
-    car.temporaryAutopilot = false;
     car.inputAge = 0;
+    const clean = sanitizeInput(input);
+    if (isActiveInput(clean)) {
+      car.idleAge = 0;
+      car.temporaryAutopilot = false;
+    }
     if (car.pitState === "service") return;
-    car.currentInput = sanitizeInput(input);
+    car.currentInput = clean;
   }
 
   claimControl(carId) {
@@ -413,6 +409,7 @@ export class RaceSimulation {
     car.temporaryAutopilot = false;
     car.currentInput = neutralInput();
     car.inputAge = 0;
+    car.idleAge = 0;
     // A reconnect or remount starts the owning client's input counter from
     // zero. Keep the authority transition explicit by opening a fresh sequence
     // window here; otherwise every packet from the reclaimed client can be
@@ -425,7 +422,7 @@ export class RaceSimulation {
     const car = this.cars.find((candidate) => candidate.id === carId);
     if (!car || car.pitState !== "service" || !car.pitWord) return false;
     if (attemptId != null && String(attemptId) !== String(car.pitAttemptId)) return false;
-    if (String(typedWord ?? "").normalize("NFC") !== String(car.pitWord).normalize("NFC")) return false;
+    if (normalizePitWord(typedWord) !== normalizePitWord(car.pitWord)) return false;
 
     car.health = car.physics.maxHealth;
     car.charge = car.physics.maxCharge;
@@ -442,6 +439,7 @@ export class RaceSimulation {
     car.pitServiceTimer = 0;
     car.currentInput = neutralInput();
     car.inputAge = 0;
+    car.idleAge = 0;
     // Service ends exactly where the driver stopped. No launch, centring or
     // relocation is performed; control simply returns for the manual pit exit.
     car.surfaceSeverity = 0;
@@ -467,6 +465,7 @@ export class RaceSimulation {
     car.botSkill = clamp(Number(skill) || 1, 1, 4);
     car.currentInput = neutralInput();
     car.inputAge = 0;
+    car.idleAge = 0;
     return true;
   }
 
@@ -490,9 +489,6 @@ export class RaceSimulation {
     this.time += dt;
     for (const car of this.cars) {
       if (car.finished) continue;
-      // Driving input is ignored during service, but its keepalive still resets
-      // inputAge in setInput(). A disconnected player eventually gets temporary
-      // autopilot, while an actively typing player remains in control.
       if (car.pitState === "service") {
         this.#stepPitService(car, dt);
         continue;
@@ -500,7 +496,11 @@ export class RaceSimulation {
       if (!car.isBot) {
         car.inputAge += dt;
         if (car.inputAge > INPUT_TIMEOUT_SECONDS) car.currentInput = neutralInput();
-        if (this.started && car.inputAge > 5 && !car.temporaryAutopilot) {
+        if (!car.temporaryAutopilot && this.started && !car.disabled) {
+          if (isActiveInput(car.currentInput)) car.idleAge = 0;
+          else car.idleAge += dt;
+        }
+        if (this.started && (car.inputAge > 5 || car.idleAge > AFK_TRACK_SECONDS) && !car.temporaryAutopilot) {
           car.temporaryAutopilot = true;
           car.botSkill = 1;
           car.currentInput = neutralInput();
@@ -521,6 +521,19 @@ export class RaceSimulation {
     this.#updateRaceOrder();
     if (this.cars.every((car) => car.finished || (car.disabled && this.collisionMode === "elimination"))) {
       this.finished = true;
+      this.finishCountdown = 0;
+    } else if (this.hasHumanEntries && this.finishOrder.length > 0) {
+      const activeHumans = this.cars.some((car) => !car.isBot && !car.abandoned && !car.finished
+        && !(car.disabled && this.collisionMode === "elimination"));
+      if (this.finishCountdown == null) {
+        this.finishCountdown = activeHumans ? FINISH_COUNTDOWN_SECONDS : FINISH_COUNTDOWN_BOTS_ONLY_SECONDS;
+      } else {
+        if (!activeHumans && this.finishCountdown > FINISH_COUNTDOWN_BOTS_ONLY_SECONDS) {
+          this.finishCountdown = FINISH_COUNTDOWN_BOTS_ONLY_SECONDS;
+        }
+        this.finishCountdown = Math.max(0, this.finishCountdown - dt);
+        if (this.finishCountdown <= 0) this.finished = true;
+      }
     }
   }
 
@@ -532,7 +545,8 @@ export class RaceSimulation {
     car.heat = Math.max(0, car.heat - car.physics.cooling * 2.5 * dt);
     if (!car.isBot) {
       car.inputAge += dt;
-      if (car.inputAge > 5) {
+      car.idleAge += dt;
+      if (car.inputAge > 5 || car.idleAge > AFK_PIT_SECONDS) {
         car.temporaryAutopilot = true;
         car.botSkill = 1;
       }
@@ -600,11 +614,11 @@ export class RaceSimulation {
     const p = car.physics;
     const previousPosition = { x: car.x, y: car.y };
     const draft = car.pitState === "track" ? this.#draftEffect(car, dt) : { acceleration: 0, pursuit: false };
+    if (car.missedSectorTimer > 0) car.missedSectorTimer = Math.max(0, car.missedSectorTimer - dt);
     const drive = advanceCarMotion(car, input, p, dt, {
       traits: car.resolved.traits, laps: this.laps, pit: this.track.pit,
       extraAcceleration: draft.acceleration + (draft.pursuit ? p.acceleration * 0.07 : 0)
     });
-    let forwardSpeed = drive.forwardSpeed;
     const steering = drive.steering;
 
     // Measure the route after movement. The result is reused by bot steering on
@@ -769,7 +783,7 @@ export class RaceSimulation {
       car.trackIndex = mainNearest.index;
       car.lastProgress = car.progress;
       car.progress = mainNearest.progress;
-      this.#updateLap(car, forwardSpeed);
+      this.#updateLap(car);
       this.#applyPassiveTraits(car, mainNearest, steering, dt);
     }
 
@@ -799,6 +813,7 @@ export class RaceSimulation {
     car.angularVelocity = 0;
     car.boostActive = false;
     car.currentInput = neutralInput();
+    car.idleAge = 0;
     const word = PIT_WORDS[Math.floor(car.rng() * PIT_WORDS.length) % PIT_WORDS.length];
     car.pitWord = word;
     car.pitAttemptId = `${this.tick}-${Math.floor(car.rng() * 0xFFFFFF).toString(36)}`;
@@ -1217,7 +1232,7 @@ export class RaceSimulation {
     this.#resolveSceneryCollisions(car, previousPosition, dt);
   }
 
-  #updateLap(car, forwardSpeed) {
+  #updateLap(car) {
     const reachesGate = (sectorIndex) => {
       const sector = this.track.sectors[sectorIndex];
       if (!sector) return false;
@@ -1229,11 +1244,16 @@ export class RaceSimulation {
       const tangentSpeed = dot(car.vx, car.vy, gate.tx, gate.ty);
       const gateWidth = roadWidthAt(gate, this.track.width);
       const alongTolerance = Math.max(38, gateWidth * 0.22);
-      const lateralTolerance = gateWidth * 0.5 + Number(gate.grassWidth ?? this.track.grassWidth ?? 0) + car.physics.radius;
+      const runoffWidth = Math.max(
+        Number(gate.grassWidthLeft) || 0,
+        Number(gate.grassWidthRight) || 0,
+        Number(gate.grassWidth) || 0,
+        Number(this.track.grassWidth) || 0
+      );
+      const lateralTolerance = gateWidth * 0.5 + runoffWidth + car.physics.radius;
       return Math.abs(along) <= alongTolerance
         && Math.abs(lateral) <= lateralTolerance
-        && tangentSpeed > -30
-        && forwardSpeed > -10;
+        && tangentSpeed > -30;
     };
 
     const nearStart = reachesGate(0);
@@ -1265,6 +1285,7 @@ export class RaceSimulation {
     }
     if (car.nextSector < this.track.sectors.length) {
       car.cleanLap = false;
+      car.missedSectorTimer = 3.5;
       return;
     }
 
@@ -1274,6 +1295,7 @@ export class RaceSimulation {
     car.lapStartedAt = this.time;
     car.lap += 1;
     car.nextSector = 1;
+    car.missedSectorTimer = 0;
     if (car.resolved.traits.lapRepair && car.cleanLap) {
       car.health = Math.min(car.physics.maxHealth, car.health + car.physics.maxHealth * 0.06);
     }
@@ -1502,68 +1524,6 @@ export class RaceSimulation {
     });
   }
 
-  /** Full authority state, separate from the compact presentation snapshot. */
-  exportCheckpoint() {
-    return {
-      format: 1,
-      track: [this.track.seed, this.track.samples.length, this.track.totalLength],
-      options: [this.laps, this.collisionMode, this.botDifficulty, this.requiredPitStops],
-      tick: this.tick, time: this.time, simulationTime: this.simulationTime,
-      countdown: this.countdown, started: this.started, finished: this.finished,
-      finishOrder: [...this.finishOrder],
-      cars: this.cars.map(car => ({ id: car.id, rng: car.rng.getState(), route: checkpointRoute(car.routeContext),
-        state: Object.fromEntries(Object.entries(car).filter(([key]) => !CHECKPOINT_STATIC_FIELDS.has(key))
-          .map(([key, value]) => [key, key === "currentInput" ? { ...value } : value])) }))
-    };
-  }
-
-  /** Validate everything before applying anything. Static build/track data is rebuilt. */
-  restoreCheckpoint(saved, { resetInputs = false } = {}) {
-    const fail = () => { throw new Error("Сохранение гонки повреждено или несовместимо"); };
-    const expected = this.exportCheckpoint();
-    if (!saved || saved.format !== 1 || JSON.stringify(saved.track) !== JSON.stringify(expected.track)
-      || JSON.stringify(saved.options) !== JSON.stringify(expected.options)
-      || !Number.isSafeInteger(saved.tick) || saved.tick < 0 || saved.tick > 1e9
-      || ![saved.time, saved.simulationTime, saved.countdown].every(value => Number.isFinite(value) && value >= 0 && value <= 1e9)
-      || saved.countdown > 3.4 || typeof saved.started !== "boolean" || typeof saved.finished !== "boolean"
-      || !Array.isArray(saved.cars) || saved.cars.length !== this.cars.length
-      || !Array.isArray(saved.finishOrder) || new Set(saved.finishOrder).size !== saved.finishOrder.length
-      || saved.finishOrder.some(id => !this.cars.some(car => car.id === id))) fail();
-    for (let index = 0; index < this.cars.length; index++) {
-      const row = saved.cars[index], template = expected.cars[index];
-      if (row?.id !== template.id || !Number.isInteger(row.rng) || row.rng < 1 || row.rng > 0xffffffff
-        || !validCheckpointRoute(row.route, this.track)
-        || !row.state || Object.keys(row.state).length !== Object.keys(template.state).length
-        || Object.entries(template.state).some(([key, initial]) => !Object.hasOwn(row.state, key)
-          || !validCheckpointValue(key, row.state[key], initial))) fail();
-      if (!["track", "entering", "service", "exit"].includes(row.state.pitState)
-        || !Number.isInteger(row.state.lap) || row.state.lap < 0 || row.state.lap > this.laps
-        || !Number.isInteger(row.state.nextSector) || row.state.nextSector < 0 || row.state.nextSector > this.track.sectors.length
-        || !Number.isInteger(row.state.trackIndex) || row.state.trackIndex < 0 || row.state.trackIndex >= this.track.samples.length
-        || !Number.isInteger(row.state.pitIndex) || row.state.pitIndex < 0 || row.state.pitIndex >= this.track.pit.samples.length
-        || row.state.pitStopsRequired !== this.requiredPitStops || !Number.isInteger(row.state.pitStopsCompleted)
-        || row.state.pitStopsCompleted < 0 || row.state.pitStopsCompleted > this.requiredPitStops
-        || (row.state.pitState === "service" && (!row.state.pitWord || !row.state.pitAttemptId))
-        || !SURFACE_TYPES.includes(row.state.surfaceType)
-        || row.state.heat < 0 || row.state.heat > 112
-        || row.state.health < 0 || row.state.health > this.cars[index].physics.maxHealth
-        || row.state.charge < 0 || row.state.charge > this.cars[index].physics.maxCharge) fail();
-    }
-    for (const key of ["tick", "time", "simulationTime", "countdown", "started", "finished"]) this[key] = saved[key];
-    this.finishOrder = [...saved.finishOrder];
-    this.cars.forEach((car, index) => {
-      Object.assign(car, saved.cars[index].state, { currentInput: { ...saved.cars[index].state.currentInput } });
-      car.rng.setState(saved.cars[index].rng);
-      car.routeContext = checkpointRoute(saved.cars[index].route);
-      if (resetInputs && !car.isBot && !car.abandoned) {
-        car.currentInput = neutralInput();
-        car.lastInputSequence = -1;
-        car.inputAge = 0;
-      }
-    });
-    return this;
-  }
-
   carMetadata() {
     return this.cars.map(car => copyCarMetadata({ id: car.id }, car));
   }
@@ -1576,6 +1536,7 @@ export class RaceSimulation {
       countdown: this.countdown,
       started: this.started,
       finished: this.finished,
+      finishCountdown: this.finishCountdown,
       laps: this.laps,
       requiredPitStops: this.requiredPitStops,
       finishOrder: [...this.finishOrder],
@@ -1627,7 +1588,8 @@ export class RaceSimulation {
         surfaceSeverity: car.surfaceSeverity,
         driftAmount: car.driftAmount,
         slipAngle: car.slipAngle,
-        wallContactTimer: car.wallContactTimer
+        wallContactTimer: car.wallContactTimer,
+        missedSector: car.missedSectorTimer > 0
         };
         return includeMetadata ? copyCarMetadata(row, car) : row;
       })

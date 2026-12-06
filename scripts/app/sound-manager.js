@@ -41,6 +41,23 @@ const PATH_SETTING = Object.freeze({
   ui: "soundUiPath"
 });
 
+export const SOUND_PATH_SETTINGS = Object.freeze([
+  { key: "soundEnginePath", name: "Двигатель", hint: "Зацикленный звук двигателя болида.", defaultPath: DEFAULT_SOUND_PATHS.engine },
+  { key: "soundWindPath", name: "Ветер", hint: "Зацикленный шум воздуха на скорости.", defaultPath: DEFAULT_SOUND_PATHS.wind },
+  { key: "soundSkidPath", name: "Занос", hint: "Зацикленный звук скольжения и потери сцепления.", defaultPath: DEFAULT_SOUND_PATHS.skid },
+  { key: "soundAmbiencePath", name: "Атмосфера трассы", hint: "Зацикленное окружение трибун и гоночной арены.", defaultPath: DEFAULT_SOUND_PATHS.ambience },
+  { key: "soundPitAmbiencePath", name: "Атмосфера пит-лейна", hint: "Зацикленная работа механизмов и пит-бригады.", defaultPath: DEFAULT_SOUND_PATHS.pitAmbience },
+  { key: "soundBoostPath", name: "Форсаж", hint: "Однократный звук включения форсажа.", defaultPath: DEFAULT_SOUND_PATHS.boost },
+  { key: "soundCollisionPath", name: "Столкновение", hint: "Однократный удар о стену или другой болид.", defaultPath: DEFAULT_SOUND_PATHS.collision },
+  { key: "soundPitEntryPath", name: "Въезд в пит-лейн", hint: "Сигнал активации ограничения 60 км/ч.", defaultPath: DEFAULT_SOUND_PATHS.pitEntry },
+  { key: "soundPitServicePath", name: "Начало обслуживания", hint: "Сигнал после полной остановки в голубой зоне.", defaultPath: DEFAULT_SOUND_PATHS.pitService },
+  { key: "soundCountdownPath", name: "Обратный отсчёт", hint: "Короткий предстартовый сигнал.", defaultPath: DEFAULT_SOUND_PATHS.countdown },
+  { key: "soundStartPath", name: "Старт", hint: "Сигнал начала гонки.", defaultPath: DEFAULT_SOUND_PATHS.start },
+  { key: "soundLapPath", name: "Новый круг", hint: "Сигнал пересечения линии круга.", defaultPath: DEFAULT_SOUND_PATHS.lap },
+  { key: "soundFinishPath", name: "Финиш", hint: "Сигнал завершения гонки.", defaultPath: DEFAULT_SOUND_PATHS.finish },
+  { key: "soundUiPath", name: "Интерфейс", hint: "Короткий звук нажатия кнопки.", defaultPath: DEFAULT_SOUND_PATHS.ui }
+]);
+
 function getSetting(key, fallback) {
   try {
     const value = game.settings.get(MODULE_ID, key);
@@ -68,13 +85,27 @@ function makeAudio(path, loop = false) {
   return audio;
 }
 
+let cachedUiClickPath = null;
+let cachedUiClickAudio = null;
+
 export function playUiClick() {
   if (!canUseAudio() || getSetting("soundEnabled", true) !== true) return;
   const master = clamp(getSetting("soundMasterVolume", 0.75));
   const uiVolume = clamp(getSetting("soundUiVolume", 0.55));
   if (master <= 0 || uiVolume <= 0) return;
-  const audio = makeAudio(getSoundPath("ui"));
+  const path = getSoundPath("ui");
+  if (!path) return;
+  if (!cachedUiClickAudio || cachedUiClickPath !== path || !(cachedUiClickAudio instanceof globalThis.Audio)) {
+    cachedUiClickAudio = makeAudio(path);
+    cachedUiClickPath = path;
+  }
+  const audio = cachedUiClickAudio;
   if (!audio) return;
+  try {
+    audio.currentTime = 0;
+  } catch (_) {
+    // Ignore unseekable state before metadata loads.
+  }
   audio.volume = clamp(master * uiVolume * 0.55);
   void audio.play().catch(() => {});
 }

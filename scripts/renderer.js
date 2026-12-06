@@ -1106,6 +1106,9 @@ export class RaceRenderer {
     blended.simulationTime = this.#snapshotClock(previous) + (this.#snapshotClock(current) - this.#snapshotClock(previous)) * t;
     blended.time = previous.time + (current.time - previous.time) * t;
     blended.countdown = previous.countdown + (current.countdown - previous.countdown) * t;
+    blended.finishCountdown = current.finishCountdown == null
+      ? null
+      : this.#lerpOptional(previous.finishCountdown, current.finishCountdown, t);
     blended.cars = cars;
     cars.length = currentCars.length;
 
@@ -1215,6 +1218,9 @@ export class RaceRenderer {
       simulationTime: this.#snapshotClock(snapshot) + seconds,
       time: duringCountdown ? Number(snapshot.time) : Number(snapshot.time) + seconds,
       countdown: duringCountdown ? Math.max(0, Number(snapshot.countdown) - seconds) : snapshot.countdown,
+      finishCountdown: Number.isFinite(snapshot.finishCountdown) && !snapshot.finished
+        ? Math.max(0, Number(snapshot.finishCountdown) - seconds)
+        : snapshot.finishCountdown,
       cars: snapshot.cars.map((car, index) => {
         if (car.finished || car.disabled || car.pitState === "service"
           || Number(car.surfaceSeverity) > 0.02 || Number(car.wallContactTimer) > 0.01) return car;
@@ -2149,22 +2155,28 @@ export class RaceRenderer {
     }
   }
 
-  #raceHudStatus(car) {
+  #raceHudStatus(car, snapshot = null) {
     if (car.finishBlocked) return "Финиш закрыт: выполните обязательный пит-стоп";
     if (car.pitState === "entering") return car.pitInServiceZone
       ? "Голубая зона: полностью остановите болид"
       : "Пит-лейн · ограничение 60 км/ч · остановитесь в голубой зоне";
     if (car.pitState === "exit") return "Пит-лейн · ограничение 60 км/ч";
+    if (car.missedSector) return "Сектор не засчитан — пройдите круг полностью";
     if (car.temporaryAutopilot) return "Временный автопилот";
     if (car.disabled) return "Болид выведен из строя";
     if (car.overheated) return "Ядро перегрето · форсаж заблокирован";
-    if (car.finished) return "Финиш · ожидаем остальных участников";
+    if (car.finished) {
+      const countdown = Number(snapshot?.finishCountdown);
+      return Number.isFinite(countdown) && countdown > 0
+        ? `Финиш · завершение заезда через ${Math.ceil(countdown)} с`
+        : "Финиш · ожидаем остальных участников";
+    }
     if (car.health < car.maxHealth * .25) return "Критические повреждения · заезжайте в пит";
     return this.gripFeedback.update(car, performance.now());
   }
 
   #drawRaceHud(ctx, car, snapshot, width, height) {
-    this.instruments.draw(ctx, car, snapshot, this.#raceHudStatus(car), car.id !== this.localCarId);
+    this.instruments.draw(ctx, car, snapshot, this.#raceHudStatus(car, snapshot), car.id !== this.localCarId);
   }
 
   #drawCountdown(ctx, snapshot, width, height) {

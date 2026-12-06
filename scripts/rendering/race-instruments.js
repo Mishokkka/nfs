@@ -135,6 +135,9 @@ export class RaceInstruments {
     this.#meter(ctx, this.meterY + 46, car.overheated ? "ПЕРЕГРЕВ" : "НАГРЕВ", heat, hot ? RED : AMBER);
     ctx.restore();
     if (status) this.#status(ctx, status);
+    if (Number.isFinite(snapshot?.finishCountdown) && snapshot.finishCountdown > 0 && !snapshot.finished) {
+      this.#finishCountdown(ctx, snapshot.finishCountdown);
+    }
     ctx.restore();
   }
 
@@ -209,6 +212,27 @@ export class RaceInstruments {
     ctx.fillStyle = AMBER; ctx.fillRect(r.x, r.y + 6, 3, height - 12);
     ctx.textAlign = "center"; ctx.textBaseline = "top";
     for (let i = 0; i < rows; i++) ctx.fillText(this.statusLines[i], this.layout.width / 2, r.y + 7 + i * 14, r.width - 28);
+  }
+
+  #finishCountdown(ctx, seconds) {
+    const l = this.layout;
+    const label = `ФИНИШ ЧЕРЕЗ ${Math.ceil(Math.max(0, seconds))} С`;
+    const urgent = seconds <= 10;
+    const gapStart = l.timing.x + l.timing.width + 8;
+    const gapEnd = l.standing.x - 8;
+    const gapWidth = gapEnd - gapStart;
+    const width = gapWidth >= 190 ? Math.min(236, gapWidth) : l.standing.width;
+    const height = 34;
+    const x = gapWidth >= 190 ? (gapStart + gapEnd - width) * 0.5 : l.standing.x;
+    const y = gapWidth >= 190 ? l.margin : l.standing.y + l.standing.height + 8;
+    cutPanel(ctx, x, y, width, height, "rgba(24, 15, 22, 0.92)");
+    ctx.fillStyle = urgent ? RED : AMBER;
+    ctx.fillRect(x, y + 6, 3, height - 12);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = `700 ${gapWidth >= 190 ? 12 : 10}px Arial, sans-serif`;
+    ctx.fillStyle = urgent ? RED : AMBER;
+    ctx.fillText(gapWidth >= 190 ? label : `ФИНИШ: ${Math.ceil(Math.max(0, seconds))} С`, x + width * 0.5, y + height * 0.5, width - 16);
   }
 
   destroy() {

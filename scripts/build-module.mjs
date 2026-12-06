@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const manifestBytes = fs.readFileSync(path.join(root, "module-source.json"));
+const manifestBytes = fs.readFileSync(path.join(root, "module.json"));
 const manifest = JSON.parse(manifestBytes.toString("utf8"));
 const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 if (manifest.version !== pkg.version) throw new Error("Run npm run sync-version before building");
@@ -33,8 +33,6 @@ const chunks = [], central = [];
 let offset = 0;
 for (const file of files.sort()) {
   const name = Buffer.from(`${manifest.id}/${file.replaceAll("\\", "/")}`);
-  // The repository's public module.json belongs to the last published release.
-  // Development builds always package the source manifest at the Foundry path.
   const data = file === "module.json" ? manifestBytes : fs.readFileSync(path.join(root, file));
   const compressed = deflateRawSync(data, { level: 9 });
   const crc = crc32(data);

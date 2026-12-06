@@ -9,21 +9,16 @@
 export class RaceHud {
   constructor({ pitUi }) {
     this.pitUi = pitUi;
-    this.stage = null;
     this.pitSignature = "";
     this.updateCount = 0;
   }
 
-  mount(root) {
-    this.stage = root?.querySelector?.(".nfs-race-stage") ?? null;
-    this.stage?.classList?.add?.("nfs-canvas-hud");
+  mount() {
     this.pitSignature = "";
     this.updateCount = 0;
   }
 
   destroy() {
-    this.stage?.classList?.remove?.("nfs-canvas-hud");
-    this.stage = null;
     this.pitSignature = "";
     this.updateCount = 0;
   }

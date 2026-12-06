@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { prepareLoopBuffer } from "../scripts/audio/loop-buffer.js";
 import { BufferedLoops } from "../scripts/audio/buffered-loops.js";
-import { RaceSoundManager } from "../scripts/app/sound-manager.js";
+import { RaceSoundManager, playUiClick } from "../scripts/app/sound-manager.js";
 
 class Buffer {
   constructor(channels, length, sampleRate) {
@@ -184,4 +184,30 @@ for (const rate of [44100, 48000]) for (const channels of [1, 2]) {
   await new Promise(resolve => setTimeout(resolve, 140));
   assert.equal(context.state, "closed", "private context leaked after race teardown");
 }
-console.log("audio-tests: ok (periodic PCM, stereo/padding, native loops, ramps, swaps, stale loads, autoplay, remount, mute and teardown)");
+
+// UI button clicks reuse one cached HTMLAudioElement instead of allocating a new decoder per click.
+{
+  const uiSettings = new Map([["soundEnabled", true], ["soundMasterVolume", 0.8], ["soundUiVolume", 0.5], ["soundUiPath", "custom/click-a.ogg"]]);
+  globalThis.game = { settings: { get: (_id, key) => uiSettings.get(key) } };
+  const created = [];
+  globalThis.Audio = class {
+    constructor(src) {
+      this.src = src;
+      this.currentTime = 5;
+      this.playCalls = 0;
+      created.push(this);
+    }
+    play() { this.playCalls += 1; return Promise.resolve(); }
+    pause() {}
+    addEventListener() {}
+  };
+  playUiClick();
+  playUiClick();
+  assert.equal(created.length, 1, "repeated UI clicks allocated a new Audio object");
+  assert.equal(created[0].playCalls, 2);
+  assert.equal(created[0].currentTime, 0, "cached UI click was not rewound");
+  uiSettings.set("soundUiPath", "custom/click-b.ogg");
+  playUiClick();
+  assert.equal(created.length, 2, "changing soundUiPath did not reload cached UI click");
+}
+console.log("audio-tests: ok (periodic PCM, stereo/padding, native loops, ramps, swaps, stale loads, autoplay, remount, mute, teardown, ui cache)");

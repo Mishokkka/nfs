@@ -275,3 +275,50 @@
 .nfs-floating-tooltip[hidden] {
   display: none;
 }
+.nfs-sound-paths {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+}
+.nfs-sound-paths__intro {
+  margin: 0;
+  color: var(--nfs-muted);
+  font-size: 12px;
+}
+.nfs-sound-paths__list {
+  display: grid;
+  gap: 10px;
+  max-height: 58vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.nfs-sound-paths__row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border: 1px solid var(--nfs-line-soft);
+  border-radius: 4px;
+  background: var(--nfs-bg-1);
+}
+.nfs-sound-paths__meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.nfs-sound-paths__meta strong {
+  color: var(--nfs-text);
+  font-size: 12px;
+}
+.nfs-sound-paths__meta small {
+  color: var(--nfs-muted);
+  font-size: 10px;
+}
+.nfs-sound-paths__footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--nfs-line-soft);
+}

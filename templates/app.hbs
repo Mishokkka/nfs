@@ -345,38 +345,15 @@
       <button type="button" data-action="abandon-race" class="nfs-btn nfs-btn--danger">Вернуться</button>
     </div>
 
-    <aside class="nfs-hud nfs-hud--race">
-      <div class="nfs-hud-stat"><span>Место</span><strong data-hud-place>—</strong></div>
-      <div class="nfs-hud-stat"><span>Круг</span><strong data-hud-lap>—</strong></div>
-      <div class="nfs-hud-stat"><span>Пит-стопы</span><strong data-hud-pits>0 / {{requiredPitStops}}</strong></div>
-      <div class="nfs-hud-stat"><span>Время</span><strong data-hud-time>0:00.00</strong></div>
-    </aside>
-
-    <aside class="nfs-hud nfs-hud--timing">
-      <div class="nfs-hud-stat"><span>Текущий круг</span><strong data-hud-current-lap>0:00.00</strong></div>
-      <div class="nfs-hud-stat"><span>Последний</span><strong data-hud-last-lap>—</strong></div>
-      <div class="nfs-hud-stat"><span>Лучший</span><strong data-hud-best-lap>—</strong></div>
-    </aside>
-
-    <aside class="nfs-hud nfs-hud--vehicle">
-      <div class="nfs-speed"><span>Скорость</span><strong data-hud-speed>0 км/ч</strong></div>
-      <div class="nfs-meter nfs-meter--health" data-hud-health><span>Прочность</span><i></i></div>
-      <div class="nfs-meter nfs-meter--charge" data-hud-charge><span data-hud-charge-label>Заряд</span><i></i></div>
-      <div class="nfs-meter nfs-meter--heat" data-hud-heat><span data-hud-heat-label>Нагрев</span><i></i></div>
-    </aside>
-
-    <div class="nfs-race-status" data-hud-status></div>
-
-
     <details class="nfs-controls-help" data-nfs-disclosure="controls">
       <summary><i aria-hidden="true" class="fas fa-keyboard"></i> Управление</summary>
       <div class="nfs-controls-help__keys">
       <span><kbd>W / ↑</kbd> газ</span>
       <span><kbd>S / ↓</kbd> тормоз / назад</span>
       <span><kbd>A D / ← →</kbd> руль</span>
-      <span><kbd>Space</kbd> форсаж</span>
-      <span><kbd>Ctrl</kbd> дрифт в повороте</span>
-      <span><kbd>Shift</kbd> таранный упор</span>
+      <span><kbd>Space</kbd> дрифт в повороте</span>
+      <span><kbd>Shift</kbd> форсаж</span>
+      <span><kbd>E</kbd> таранный упор</span>
       <span><kbd>C</kbd> смена камеры</span>
       <span><kbd>M</kbd> мини-карта</span>
       <span><i aria-hidden="true" class="fas fa-wrench"></i> пит-лейн: 60 км/ч, остановитесь в голубой зоне</span>
@@ -389,7 +366,7 @@
       <div class="nfs-pit-card">
         <span class="nfs-eyebrow">Пит-стоп <b data-pit-count>0 / {{requiredPitStops}}</b></span>
         <h2 id="nfs-pit-title">Работа механиков</h2>
-        <p id="nfs-pit-instructions">Введите слово без ошибок. После ошибки ввод начинается заново.</p>
+        <p id="nfs-pit-instructions">Введите слово без ошибок (регистр не важен). После ошибки ввод начинается заново.</p>
         <strong class="nfs-pit-word" data-pit-word>кристалл</strong>
         <input data-pit-input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Слово пит-стопа">
         <small data-pit-errors>Введите слово без единой ошибки.</small>
