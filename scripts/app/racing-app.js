@@ -62,6 +62,7 @@ export class BigRacesApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.garage = new GarageController({ network });
     this.lobby = new LobbyController({ network });
     this.results = null;
+    this.resultsRaceId = null;
     this.viewState = new ViewState();
     this.viewGeneration = 0;
     this.launchRequest = 0;
@@ -121,6 +122,7 @@ export class BigRacesApp extends HandlebarsApplicationMixin(ApplicationV2) {
       this.network.on("controlAssignment", (message) => { if (this.#ownsNetworkRuntime()) this.runtime.handleControlAssignment(message); }),
       this.network.on("leaveRace", (message) => { if (this.#ownsNetworkRuntime()) this.runtime.handleLeaveRace(message); }),
       this.network.on("pitComplete", (message) => { if (this.#ownsNetworkRuntime()) this.runtime.handlePitComplete(message); }),
+      this.network.on("pitActivity", (message) => { if (this.#ownsNetworkRuntime()) this.runtime.handlePitActivity(message); }),
       this.network.on("snapshot", (snapshot) => { if (this.#ownsNetworkRuntime()) this.runtime.handleSnapshot(snapshot); }),
       this.network.on("timing", (timing) => { if (this.#ownsNetworkRuntime()) this.runtime.renderer?.setNetworkTiming(timing); }),
       this.network.on("results", (results) => { if (this.#ownsNetworkRuntime()) this.#showResults(results); }),
@@ -135,6 +137,8 @@ export class BigRacesApp extends HandlebarsApplicationMixin(ApplicationV2) {
       this.network.on("stop", () => {
         if (this.runtime.practice || !this.viewingNetworkRace) return;
         this.viewingNetworkRace = false;
+        this.results = null;
+        this.resultsRaceId = null;
         this.runtime.stop();
         this.#setScreen(this.network.lobby ? "lobby" : "garage");
         if (!this.closing && this.rendered) this.render({ force: true });
@@ -355,6 +359,7 @@ export class BigRacesApp extends HandlebarsApplicationMixin(ApplicationV2) {
       case "results-lobby":
         this.#dismissRaceView();
         this.results = null;
+        this.resultsRaceId = null;
         this.#setScreen(this.network.lobby ? "lobby" : "garage");
         if (this.network.isHost && this.network.lobby) this.network.stopRace();
         this.render({ force: true });
@@ -376,6 +381,7 @@ export class BigRacesApp extends HandlebarsApplicationMixin(ApplicationV2) {
       raceId: `practice-${Date.now().toString(36)}`
     });
     this.results = null;
+    this.resultsRaceId = null;
     this.#setScreen("race");
     this.render({ force: true });
   }
@@ -394,6 +400,7 @@ export class BigRacesApp extends HandlebarsApplicationMixin(ApplicationV2) {
       assignedCarId: race.controlAssignments?.[String(game.user.id)] ?? null
     });
     this.results = null;
+    this.resultsRaceId = null;
     this.#setScreen("race");
     this.render({ force: true });
   }
@@ -423,11 +430,13 @@ export class BigRacesApp extends HandlebarsApplicationMixin(ApplicationV2) {
       assignedCarId: race.controlAssignments?.[String(game.user.id)] ?? null
     });
     this.results = null;
+    this.resultsRaceId = null;
     this.#setScreen("race");
     this.render({ force: true });
   }
 
   #showResults(results) {
+    this.resultsRaceId = results?.raceId ?? this.runtime.currentRaceId ?? this.network.raceId ?? null;
     this.runtime.stop();
     this.results = results;
     this.#setScreen("results");
@@ -523,7 +532,12 @@ export class BigRacesApp extends HandlebarsApplicationMixin(ApplicationV2) {
     } else {
       confirmed = window.confirm("Вы участвуете в активном заезде. Закрыть окно гонки? Чтобы не терять управление, лучше свернуть окно.");
     }
+    const sameActiveRace = this.runtime.currentRaceId === raceId && this.runtime.localCarId === carId;
+    const sameFinishedRace = Boolean(raceId)
+      && this.screen === "results"
+      && this.resultsRaceId === raceId
+      && this.runtime.currentRaceId == null;
     return Boolean(confirmed && !this.runtime.practice && !this.network.isHost
-      && this.runtime.currentRaceId === raceId && this.runtime.localCarId === carId);
+      && (sameActiveRace || sameFinishedRace));
   }
 }

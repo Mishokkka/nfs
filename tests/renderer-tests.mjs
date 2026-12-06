@@ -700,7 +700,7 @@ for (const localCarId of ["target", null]) {
 {
   const { RaceInstruments, raceHudLayout } = await import('../scripts/rendering/race-instruments.js');
   const intersects = (a,b) => a.x < b.x+b.width && a.x+a.width > b.x && a.y < b.y+b.height && a.y+a.height > b.y;
-  for (const [width,height] of [[1040,646],[760,526],[480,526],[360,526],[360,300],[1040,300]]) {
+  for (const [width,height] of [[1040,646],[760,526],[600,526],[540,526],[480,526],[360,526],[360,300],[1040,300]]) {
     const layout = raceHudLayout(width,height);
     for (const region of [layout.dial,layout.map,layout.timing,layout.standing,layout.status]) {
       assert.ok(region.x>=0 && region.y>=0 && region.x+region.width<=width && region.y+region.height<=height,
@@ -709,6 +709,14 @@ for (const localCarId of ["target", null]) {
     for (const [a,b] of [[layout.timing,layout.standing],[layout.dial,layout.map],[layout.dial,layout.status],
       [layout.map,layout.status],[layout.timing,layout.dial],[layout.standing,layout.dial]]) {
       assert.equal(intersects(a,b),false,`HUD regions overlap at ${width}x${height}`);
+    }
+    const countdown = RaceInstruments.finishCountdownRect(layout);
+    if (countdown) {
+      assert.ok(countdown.x>=0 && countdown.y>=0 && countdown.x+countdown.width<=width && countdown.y+countdown.height<=height,
+        `finish countdown escaped ${width}x${height}`);
+      for (const region of [layout.timing,layout.standing,layout.dial,layout.map,layout.status]) {
+        assert.equal(intersects(countdown,region),false,`finish countdown overlapped HUD at ${width}x${height}`);
+      }
     }
     assert.ok(layout.map.y+layout.map.height<=height-42,'minimap covers help control');
   }
@@ -736,8 +744,9 @@ for (const localCarId of ["target", null]) {
   assert.ok(texts.some(t=>t[0]==='НАЗАД')); assert.ok(texts.some(t=>t[0]==='НАБЛЮДЕНИЕ · ВРЕМЯ'));
   hud.resize(360,300,1); assert.equal(hud.layout.short,true);
   texts.length=0;
-  hud.draw(context,{...car,vx:50,boost:true,overheated:false},race,'');
+  hud.draw(context,{...car,vx:50,boost:true,overheated:false},{...race,finishCountdown:9.2,finished:false},'');
   assert.ok(texts.some(t=>t[0]==='КМ/Ч · ФОРСАЖ'),'short-window HUD hid active boost');
+  assert.ok(texts.some(t=>String(t[0]).includes('ФИНИШ ЧЕРЕЗ 10 С')),'narrow HUD dropped status fallback countdown');
   hud.resize(360,300,1); assert.equal(hud.staticBuilds,2);
   hud.destroy(); hud.destroy(); assert.equal(plate.width*plate.height,1);
 }

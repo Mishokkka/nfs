@@ -599,6 +599,45 @@ for(const action of ['results-lobby','show-garage','show-lobby']) {
   assert.equal(confirms, 1, "active driver close did not ask for confirmation");
   assert.equal(app.closeConfirmed, false);
   assert.equal(app.screen, "race", "declining close exited the active race");
+
+  const baseProto = Object.getPrototypeOf(BigRacesApp.prototype);
+  const originalBaseClose = baseProto.close;
+  let superCloses = 0;
+  baseProto.close = async function stubBaseClose(options) {
+    superCloses++;
+    await this._preClose?.(options);
+    await this._onClose?.(options);
+    return this;
+  };
+  try {
+    foundry.applications.api.DialogV2.confirm = async () => {
+      for (const fn of player.handlers.results) {
+        fn({ raceId: player.activeRace.raceId, cars: [{ id: "car-player", finished: true }] });
+      }
+      return true;
+    };
+    await app.close({});
+    assert.equal(superCloses, 1, "close stopped working when the same race finished into results during confirm");
+
+    for (const fn of player.handlers.start) {
+      fn({ ...player.activeRace, raceId: "race-replacement", sessionId: "race-replacement" });
+    }
+    assert.equal(app.screen, "race");
+    assert.equal(app.runtime.currentRaceId, "race-replacement");
+    foundry.applications.api.DialogV2.confirm = async () => {
+      for (const fn of player.handlers.start) {
+        fn({ ...player.activeRace, raceId: "race-newer", sessionId: "race-newer" });
+      }
+      return true;
+    };
+    await app.close({});
+    assert.equal(superCloses, 1, "stale confirm closed a different replacement race");
+    assert.equal(app.screen, "race");
+    assert.equal(app.runtime.currentRaceId, "race-newer");
+  } finally {
+    baseProto.close = originalBaseClose;
+  }
+
   app.shutdown(); host.destroy(); player.destroy(); game.user = beforeUser;
   foundry.applications.api.DialogV2.confirm = async () => true;
 }

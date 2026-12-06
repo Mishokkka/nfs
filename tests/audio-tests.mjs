@@ -209,5 +209,8 @@ for (const rate of [44100, 48000]) for (const channels of [1, 2]) {
   uiSettings.set("soundUiPath", "custom/click-b.ogg");
   playUiClick();
   assert.equal(created.length, 2, "changing soundUiPath did not reload cached UI click");
+  created[1].error = { code: 4 };
+  playUiClick();
+  assert.equal(created.length, 3, "errored cached UI click Audio was reused");
 }
 console.log("audio-tests: ok (periodic PCM, stereo/padding, native loops, ramps, swaps, stale loads, autoplay, remount, mute, teardown, ui cache)");

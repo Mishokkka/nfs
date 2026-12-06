@@ -421,6 +421,25 @@ const message = (payload) => ({
   socketHandler(message({ ...pit, senderId: "player" }));
   assert.equal(pitCompletions, 1, "pit request rate limit did not reject an immediate duplicate");
 
+  let pitActivities = 0;
+  network.on("pitActivity", () => { pitActivities += 1; });
+  const activity = {
+    type: "pit-activity",
+    lobbyId: network.lobby.id,
+    raceId: network.activeRace.raceId,
+    userId: "player",
+    carId: "car-player"
+  };
+  socketHandler(message({ ...activity, senderId: "attacker" }));
+  socketHandler(message({ ...activity, senderId: "player", carId: "car-host" }));
+  socketHandler(message({ ...activity, senderId: "player", raceId: "old-race" }));
+  socketHandler(message({ ...activity, senderId: "player", unexpected: { nested: true } }));
+  assert.equal(pitActivities, 0);
+  socketHandler(message({ ...activity, senderId: "player" }));
+  assert.equal(pitActivities, 1);
+  socketHandler(message({ ...activity, senderId: "player" }));
+  assert.equal(pitActivities, 1, "pit activity rate limit did not reject an immediate duplicate");
+
   const hostLobbyPhase = network.lobby.phase;
   const hostRacePhase = network.activeRace.phase;
   const hostPreviousResults = { sentinel: "host" };

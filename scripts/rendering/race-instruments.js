@@ -95,6 +95,22 @@ export class RaceInstruments {
     this.staticBuilds++;
   }
 
+  static finishCountdownRect(layout) {
+    if (!layout) return null;
+    const gapStart = layout.timing.x + layout.timing.width + 8;
+    const gapEnd = layout.standing.x - 8;
+    const gapWidth = gapEnd - gapStart;
+    if (gapWidth < 100) return null;
+    const width = Math.min(236, gapWidth);
+    return {
+      x: (gapStart + gapEnd - width) * 0.5,
+      y: layout.margin,
+      width,
+      height: 34,
+      compact: gapWidth < 190
+    };
+  }
+
   draw(ctx, car, snapshot, status, spectating = false) {
     if (!this.layout) return;
     const l = this.layout, d = l.dial;
@@ -134,9 +150,17 @@ export class RaceInstruments {
     this.#meter(ctx, this.meterY + 23, "ПРОЧНОСТЬ", health, health < .25 ? RED : WHITE);
     this.#meter(ctx, this.meterY + 46, car.overheated ? "ПЕРЕГРЕВ" : "НАГРЕВ", heat, hot ? RED : AMBER);
     ctx.restore();
-    if (status) this.#status(ctx, status);
-    if (Number.isFinite(snapshot?.finishCountdown) && snapshot.finishCountdown > 0 && !snapshot.finished) {
-      this.#finishCountdown(ctx, snapshot.finishCountdown);
+    const countdown = Number.isFinite(snapshot?.finishCountdown) && snapshot.finishCountdown > 0 && !snapshot.finished
+      ? snapshot.finishCountdown
+      : null;
+    const countdownRect = countdown != null ? RaceInstruments.finishCountdownRect(l) : null;
+    const countdownLabel = countdown != null ? `ФИНИШ ЧЕРЕЗ ${Math.ceil(Math.max(0, countdown))} С` : null;
+    const effectiveStatus = countdownLabel && !countdownRect
+      ? (status ? `${status} • ${countdownLabel}` : countdownLabel)
+      : status;
+    if (effectiveStatus) this.#status(ctx, effectiveStatus);
+    if (countdownRect) {
+      this.#finishCountdown(ctx, countdown, countdownRect);
     }
     ctx.restore();
   }
@@ -214,25 +238,18 @@ export class RaceInstruments {
     for (let i = 0; i < rows; i++) ctx.fillText(this.statusLines[i], this.layout.width / 2, r.y + 7 + i * 14, r.width - 28);
   }
 
-  #finishCountdown(ctx, seconds) {
-    const l = this.layout;
-    const label = `ФИНИШ ЧЕРЕЗ ${Math.ceil(Math.max(0, seconds))} С`;
+  #finishCountdown(ctx, seconds, rect) {
+    const remaining = Math.ceil(Math.max(0, seconds));
     const urgent = seconds <= 10;
-    const gapStart = l.timing.x + l.timing.width + 8;
-    const gapEnd = l.standing.x - 8;
-    const gapWidth = gapEnd - gapStart;
-    const width = gapWidth >= 190 ? Math.min(236, gapWidth) : l.standing.width;
-    const height = 34;
-    const x = gapWidth >= 190 ? (gapStart + gapEnd - width) * 0.5 : l.standing.x;
-    const y = gapWidth >= 190 ? l.margin : l.standing.y + l.standing.height + 8;
-    cutPanel(ctx, x, y, width, height, "rgba(24, 15, 22, 0.92)");
+    const label = rect.compact ? `ФИНИШ: ${remaining} С` : `ФИНИШ ЧЕРЕЗ ${remaining} С`;
+    cutPanel(ctx, rect.x, rect.y, rect.width, rect.height, "rgba(24, 15, 22, 0.92)");
     ctx.fillStyle = urgent ? RED : AMBER;
-    ctx.fillRect(x, y + 6, 3, height - 12);
+    ctx.fillRect(rect.x, rect.y + 6, 3, rect.height - 12);
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.font = `700 ${gapWidth >= 190 ? 12 : 10}px Arial, sans-serif`;
+    ctx.font = `700 ${rect.compact ? 10 : 12}px Arial, sans-serif`;
     ctx.fillStyle = urgent ? RED : AMBER;
-    ctx.fillText(gapWidth >= 190 ? label : `ФИНИШ: ${Math.ceil(Math.max(0, seconds))} С`, x + width * 0.5, y + height * 0.5, width - 16);
+    ctx.fillText(label, rect.x + rect.width * 0.5, rect.y + rect.height * 0.5, rect.width - 14);
   }
 
   destroy() {

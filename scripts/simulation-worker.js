@@ -154,6 +154,9 @@ self.addEventListener("message", (event) => {
         simulation?.completePitStop(message.carId, message.word, message.attemptId);
         publishSnapshot({ force: true });
         break;
+      case "pit-activity":
+        simulation?.notePitActivity(message.carId);
+        break;
       case "hand-to-bot":
         simulation?.handToBot(message.carId, message.skill);
         publishSnapshot({ force: true });

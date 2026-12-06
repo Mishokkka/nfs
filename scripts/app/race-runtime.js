@@ -59,7 +59,8 @@ export class RaceRuntime {
 
     this.pitUi = new PitUi({
       onComplete: (word, attemptId) => this.#completeLocalPit(word, attemptId),
-      onRestoreFocus: () => this.input.restoreFocus()
+      onRestoreFocus: () => this.input.restoreFocus(),
+      onActivity: () => this.#reportLocalPitActivity()
     });
     this.hud = new RaceHud({ pitUi: this.pitUi });
     this.input = new RaceInput({
@@ -225,6 +226,14 @@ export class RaceRuntime {
       type: "pit-complete", carId: message.carId, word: message.word, attemptId: message.attemptId
     });
     else this.simulation?.completePitStop(message.carId, message.word, message.attemptId);
+  }
+
+  handlePitActivity(message) {
+    if (!message?.carId) return;
+    if (this.simulationWorker) this.simulationWorker.postMessage({
+      type: "pit-activity", carId: message.carId
+    });
+    else this.simulation?.notePitActivity(message.carId);
   }
 
   handleSnapshot(snapshot) {
@@ -547,6 +556,17 @@ export class RaceRuntime {
       this.simulation.completePitStop(this.localCarId, word, attemptId);
     }
     else this.network.completePitStop(this.localCarId, word, attemptId);
+  }
+
+  #reportLocalPitActivity() {
+    if (!this.localCarId) return;
+    if (this.simulationWorker) this.simulationWorker.postMessage({
+      type: "pit-activity", carId: this.localCarId
+    });
+    else if (this.simulation) {
+      this.simulation.notePitActivity(this.localCarId);
+    }
+    else this.network.reportPitActivity(this.localCarId);
   }
 
   #handleVisibility(hidden) {

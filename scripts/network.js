@@ -37,6 +37,7 @@ const MESSAGE_SIZE_LIMITS = Object.freeze({
   "claim-control": 8_192,
   "leave-race": 8_192,
   "pit-complete": 8_192,
+  "pit-activity": 8_192,
   "join-request": 64_000,
   "leave-request": 8_192,
   "build-update": 64_000,
@@ -66,6 +67,9 @@ const SMALL_MESSAGE_SCHEMAS = Object.freeze({
   },
   "pit-complete": {
     required: ["lobbyId", "raceId", "userId", "carId", "word", "attemptId"]
+  },
+  "pit-activity": {
+    required: ["lobbyId", "raceId", "userId", "carId"]
   }
 });
 
@@ -714,6 +718,7 @@ export class RaceNetwork {
       snapshot: new Set(),
       leaveRace: new Set(),
       pitComplete: new Set(),
+      pitActivity: new Set(),
       stop: new Set(),
       results: new Set(),
       hostStatus: new Set()
@@ -871,6 +876,17 @@ export class RaceNetwork {
       carId,
       word: String(word ?? "").slice(0, 80),
       attemptId: String(attemptId ?? "").slice(0, 80)
+    });
+  }
+
+  reportPitActivity(carId) {
+    if (!this.activeRace?.raceId || !carId) return;
+    this.#send({
+      type: "pit-activity",
+      lobbyId: this.lobby?.id ?? null,
+      raceId: this.activeRace.raceId,
+      userId: game.user.id,
+      carId
     });
   }
 
@@ -1616,6 +1632,16 @@ export class RaceNetwork {
           word: String(message.word ?? "").slice(0, 80),
           attemptId: message.attemptId == null ? null : String(message.attemptId).slice(0, 80)
         });
+        break;
+      }
+
+      case "pit-activity": {
+        if (!this.isHost || !this.activeRace || message.raceId !== this.activeRace.raceId) break;
+        if (message.lobbyId !== this.lobby?.id || message.senderId !== message.userId) break;
+        const entry = this.activeRace.entries.find((candidate) => candidate.id === message.carId);
+        if (!entry || entry.userId !== message.senderId || entry.isBot) break;
+        if (!this.#acceptRate(`pit-activity:${message.senderId}:${message.carId}`, 500)) break;
+        this.#emit("pitActivity", message);
         break;
       }
 

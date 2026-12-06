@@ -418,6 +418,15 @@ export class RaceSimulation {
     return true;
   }
 
+  notePitActivity(carId) {
+    const car = this.cars.find((candidate) => candidate.id === carId);
+    if (!car || car.isBot || car.abandoned || car.pitState !== "service") return false;
+    car.inputAge = 0;
+    car.idleAge = 0;
+    car.temporaryAutopilot = false;
+    return true;
+  }
+
   completePitStop(carId, typedWord, attemptId = null) {
     const car = this.cars.find((candidate) => candidate.id === carId);
     if (!car || car.pitState !== "service" || !car.pitWord) return false;
@@ -1253,7 +1262,7 @@ export class RaceSimulation {
       const lateralTolerance = gateWidth * 0.5 + runoffWidth + car.physics.radius;
       return Math.abs(along) <= alongTolerance
         && Math.abs(lateral) <= lateralTolerance
-        && tangentSpeed > -30;
+        && tangentSpeed > 0;
     };
 
     const nearStart = reachesGate(0);

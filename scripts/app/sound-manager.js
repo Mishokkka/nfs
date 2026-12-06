@@ -95,7 +95,7 @@ export function playUiClick() {
   if (master <= 0 || uiVolume <= 0) return;
   const path = getSoundPath("ui");
   if (!path) return;
-  if (!cachedUiClickAudio || cachedUiClickPath !== path || !(cachedUiClickAudio instanceof globalThis.Audio)) {
+  if (!cachedUiClickAudio || cachedUiClickPath !== path || !(cachedUiClickAudio instanceof globalThis.Audio) || cachedUiClickAudio.error) {
     cachedUiClickAudio = makeAudio(path);
     cachedUiClickPath = path;
   }
@@ -107,7 +107,9 @@ export function playUiClick() {
     // Ignore unseekable state before metadata loads.
   }
   audio.volume = clamp(master * uiVolume * 0.55);
-  void audio.play().catch(() => {});
+  void audio.play().catch(() => {
+    if (cachedUiClickAudio === audio && audio.error) cachedUiClickAudio = null;
+  });
 }
 
 export class RaceSoundManager {

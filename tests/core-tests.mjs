@@ -1500,6 +1500,18 @@ for (const scenario of [
   }
   assert.equal(car.temporaryAutopilot, true, "idle human in pit blocked the box forever despite keepalives");
   assert.equal(car.pitState, "exit");
+
+  // Active typing activity resets AFK timers while servicing in pit without losing manual control.
+  Object.assign(car, {
+    pitState: "service", pitWord: "дракон", pitAttemptId: "active-pit-1", pitServiceTimer: 0.1,
+    temporaryAutopilot: false, inputAge: 0, idleAge: 0
+  });
+  for (let tick = 0; tick < 60 * 22; tick += 1) {
+    if (tick % 90 === 0) assert.equal(simulation.notePitActivity(car.id), true);
+    simulation.step(1 / 60);
+  }
+  assert.equal(car.temporaryAutopilot, false, "active pit typist lost control despite activity pings");
+  assert.equal(car.pitState, "service");
 }
 
 // Post-finish countdown starts after the first finisher and caps down to 12s once
@@ -1563,6 +1575,18 @@ for (const scenario of [
   simulation.setInput(car.id, { ...neutralInput(), throttle: 1 });
   simulation.step(1 / 60);
   assert.equal(car.nextSector, 2, "wide-runoff or sideways sector crossing was missed");
+
+  car.nextSector = 1;
+  Object.assign(car, {
+    x: gate.x,
+    y: gate.y,
+    angle: Math.atan2(gate.ty, gate.tx),
+    vx: -gate.tx * 20,
+    vy: -gate.ty * 20
+  });
+  simulation.setInput(car.id, neutralInput());
+  simulation.step(1 / 60);
+  assert.equal(car.nextSector, 1, "reversing across a gate counted as forward progress");
 
   car.nextSector = 1;
   const startGate = sampleTrack(track, 0);

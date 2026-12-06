@@ -274,4 +274,36 @@ const { RaceHud } = await load("scripts/app/race-hud.js");
 // Audio autoplay/visibility coverage now lives in audio-tests.mjs and exercises
 // the buffered backend, which mutes without restarting five HTML decoders.
 
+// PitUi emits throttled pit-typing activity pings while leaving completion flow untouched.
+{
+  const priorPerformance = Object.getOwnPropertyDescriptor(globalThis, "performance");
+  let now = 1000;
+  Object.defineProperty(globalThis, "performance", { configurable: true, value: { now: () => now } });
+  try {
+    const overlay = new FakeElement();
+    const word = new FakeElement();
+    const input = new FakeInput();
+    const bySelector = new Map([["[data-pit-overlay]", overlay], ["[data-pit-word]", word], ["[data-pit-input]", input]]);
+    const rootElement = new FakeElement();
+    rootElement.querySelector = (selector) => bySelector.get(selector) ?? null;
+    let activityCount = 0;
+    const pit = new PitUi({ onComplete() {}, onRestoreFocus() {}, onActivity: () => { activityCount += 1; } });
+    pit.mount(rootElement);
+    pit.update({ pitState: "service", pitWord: "ядро", pitAttemptId: "a-throttle", pitStopsCompleted: 0, pitStopsRequired: 1 });
+    input.value = "я";
+    input.emit("input");
+    now += 500;
+    input.value = "яд";
+    input.emit("input");
+    assert.equal(activityCount, 1, "pit activity was not throttled within 2 seconds");
+    now += 2000;
+    input.value = "ядр";
+    input.emit("input");
+    assert.equal(activityCount, 2, "pit activity did not re-emit after throttle interval");
+    pit.destroy();
+  } finally {
+    if (priorPerformance) Object.defineProperty(globalThis, "performance", priorPerformance);
+  }
+}
+
 console.log("ui-controller-tests: ok");
